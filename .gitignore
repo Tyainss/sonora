@@ -3,12 +3,14 @@ data/raw/**/*.ndjson
 data/**/*.partial
 data/raw/lastfm/scrobbles.integrity.json
 data/raw/lastfm/scrobbles.integrity.failed.*.json
+TODO
 
 *.html
 *.zip
 *_handoff.md
 *.patch
 /artifacts/mlflow/
+/artifacts/lastfm-benchmark-*/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
