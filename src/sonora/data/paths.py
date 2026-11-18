@@ -21,6 +21,10 @@ class DataPaths:
         return self.raw_lastfm_dir / "scrobbles.integrity.json"
 
     @property
+    def raw_lastfm_users_dir(self) -> Path:
+        return self.raw_lastfm_dir / "users"
+
+    @property
     def raw_lastfm_artist_tags_dir(self) -> Path:
         return self.raw_lastfm_dir / "artist_tags"
 
@@ -122,3 +126,4 @@ class DataPaths:
 
 
 DEFAULT_DATA_PATHS = DataPaths()
+DEFAULT_MULTI_USER_PATHS = DataPaths(data_dir=Path("data/multi_user"))

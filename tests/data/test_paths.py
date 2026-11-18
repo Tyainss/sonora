@@ -1,4 +1,4 @@
-from sonora.data.paths import DataPaths
+from sonora.data.paths import DEFAULT_DATA_PATHS, DEFAULT_MULTI_USER_PATHS, DataPaths
 
 
 def test_data_paths_are_derived_from_one_data_root(tmp_path):
@@ -11,6 +11,7 @@ def test_data_paths_are_derived_from_one_data_root(tmp_path):
     assert paths.raw_lastfm_integrity == (
         tmp_path / "sonora-data/raw/lastfm/scrobbles.integrity.json"
     )
+    assert paths.raw_lastfm_users_dir == tmp_path / "sonora-data/raw/lastfm/users"
     assert paths.raw_lastfm_artist_tags_dir == (
         tmp_path / "sonora-data/raw/lastfm/artist_tags"
     )
@@ -68,3 +69,11 @@ def test_data_paths_are_derived_from_one_data_root(tmp_path):
     assert paths.breakout_events == paths.breakout_dir / "first_breakout_events.parquet"
     assert paths.daily_breakout_targets == paths.breakout_dir / "daily_targets.parquet"
     assert paths.breakout_build_metadata == paths.breakout_dir / "build_metadata.json"
+
+
+def test_multi_user_paths_are_separate_from_single_user_defaults():
+    assert DEFAULT_MULTI_USER_PATHS.data_dir != DEFAULT_DATA_PATHS.data_dir
+    assert (
+        DEFAULT_MULTI_USER_PATHS.raw_lastfm_users_dir
+        != DEFAULT_DATA_PATHS.raw_lastfm_users_dir
+    )
