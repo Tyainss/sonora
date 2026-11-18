@@ -119,6 +119,18 @@ def test_build_listening_events_clean_writes_expected_parquet(tmp_path):
     assert result["artist_name"].item() == "Samuel Uria"
 
 
+def test_cleaning_can_preserve_duplicate_listens_without_changing_other_values():
+    raw = pl.DataFrame([_raw_record(), _raw_record()]).lazy()
+    original = clean_listening_events(raw, user_id="user-1").collect()
+    preserved = clean_listening_events(
+        raw, user_id="user-1", deduplicate=False
+    ).collect()
+    assert original.height == 1
+    assert preserved.height == 2
+    assert preserved.row(0) == preserved.row(1) == original.row(0)
+    assert preserved.schema == original.schema
+
+
 def test_build_rejects_missing_required_event_values_before_writing(tmp_path):
     paths = DataPaths(data_dir=tmp_path / "data")
     _write_raw_snapshot(paths, [_raw_record(artist_name="   ")])
