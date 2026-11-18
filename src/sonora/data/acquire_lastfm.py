@@ -334,9 +334,12 @@ def _publish(directory: Path, state: dict) -> UserSnapshot:
             "record_count": sum(window["record_count"] for window in state["windows"]),
             "last_successful_sync_at": None,
         }
-        manifest["last_full_extraction_at"] = (
-            manifest["completed_at"] if manifest["plan"]["scope"] == "full" else None
+        manifest["last_full_extraction_at"] = state.get(
+            "last_full_extraction_at",
+            manifest["completed_at"] if manifest["plan"]["scope"] == "full" else None,
         )
+        if state.get("operation") == "sync":
+            manifest["last_successful_sync_at"] = manifest["completed_at"]
         _atomic_json(manifest_path, manifest)
     _atomic_json(
         directory / "current.json",
@@ -352,6 +355,62 @@ def _publish(directory: Path, state: dict) -> UserSnapshot:
     except OSError:
         pass
     return UserSnapshot(generation, manifest)
+
+
+def _collect_pending(
+    directory: Path,
+    state: dict,
+    lastfm: LastFMClient,
+    announce: Callable[[str], None],
+) -> UserSnapshot:
+    pending = directory / "pending.json"
+    generation = _generation_directory(directory, state["generation_id"])
+    page_size = state["plan"]["page_size"]
+    software = _software()
+
+    def rejected(report: WindowReport) -> None:
+        nonlocal state
+        updated = {
+            **state,
+            "rejected_windows": [
+                *state["rejected_windows"],
+                {
+                    "observed_at": _now(),
+                    "report": report.to_record(),
+                    "software": software,
+                },
+            ],
+        }
+        _atomic_json(pending, updated)
+        state = updated
+        announce(f"Retrying {_date_range(report.from_unix, report.to_unix)} UTC")
+
+    for lower, upper in _missing_ranges(state):
+        for result in iter_verified_scrobble_windows(
+            lastfm=lastfm,
+            from_unix=lower,
+            to_unix=upper,
+            page_size=page_size,
+            on_rejected=rejected,
+        ):
+            checkpoint = _write_window(generation, result, software)
+            updated = {
+                **state,
+                "windows": sorted(
+                    [*state["windows"], checkpoint],
+                    key=lambda item: item["from_unix"],
+                    reverse=True,
+                ),
+            }
+            # Check for overlap before saving progress.
+            _missing_ranges(updated)
+            _atomic_json(pending, updated)
+            state = updated
+            announce(
+                f"Saved {checkpoint['record_count']:,} scrobbles for "
+                f"{_date_range(checkpoint['from_unix'], checkpoint['to_unix'])} UTC"
+            )
+    return _publish(directory, state)
 
 
 def acquire_user_history(
@@ -453,51 +512,7 @@ def acquire_user_history(
                 "rejected_windows": [],
             }
             _atomic_json(pending, state)
-        software = _software()
-
-        def rejected(report: WindowReport) -> None:
-            nonlocal state
-            updated = {
-                **state,
-                "rejected_windows": [
-                    *state["rejected_windows"],
-                    {
-                        "observed_at": _now(),
-                        "report": report.to_record(),
-                        "software": software,
-                    },
-                ],
-            }
-            _atomic_json(pending, updated)
-            state = updated
-            announce(f"Retrying {_date_range(report.from_unix, report.to_unix)} UTC")
-
-        for lower, upper in _missing_ranges(state):
-            for result in iter_verified_scrobble_windows(
-                lastfm=lastfm,
-                from_unix=lower,
-                to_unix=upper,
-                page_size=page_size,
-                on_rejected=rejected,
-            ):
-                checkpoint = _write_window(generation, result, software)
-                updated = {
-                    **state,
-                    "windows": sorted(
-                        [*state["windows"], checkpoint],
-                        key=lambda item: item["from_unix"],
-                        reverse=True,
-                    ),
-                }
-                # Check for overlap before saving progress.
-                _missing_ranges(updated)
-                _atomic_json(pending, updated)
-                state = updated
-                announce(
-                    f"Saved {checkpoint['record_count']:,} scrobbles for "
-                    f"{_date_range(checkpoint['from_unix'], checkpoint['to_unix'])} UTC"
-                )
-        return _publish(directory, state)
+        return _collect_pending(directory, state, lastfm, announce)
     except BaseException as exc:
         # Diagnostic only: never rewrite pending/current state from a stale in-memory copy.
         failure = {
