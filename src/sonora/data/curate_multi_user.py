@@ -1,0 +1,233 @@
+import argparse
+import os
+import shutil
+from dataclasses import dataclass
+from importlib.metadata import version
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+import polars as pl
+
+from sonora.data import acquire_lastfm as storage
+from sonora.data.clean_listening_events import (
+    _validate_clean_events,
+    clean_listening_events,
+)
+from sonora.data.curate_artists import build_curated_artist_tables
+from sonora.data.curate_listening_events import build_curated_listening_events
+from sonora.data.curate_tracks import build_curated_track_tables
+from sonora.data.paths import DEFAULT_MULTI_USER_PATHS, DataPaths
+
+_RAW_SCHEMA = {
+    "artist_name": pl.String,
+    "track_name": pl.String,
+    "album_name": pl.String,
+    "timestamp_unix": pl.Int64,
+    "mbid": pl.String,
+    "raw": pl.Struct(
+        {
+            "artist": pl.Struct({"mbid": pl.String}),
+            "album": pl.Struct({"mbid": pl.String}),
+        }
+    ),
+}
+_IDENTITY_TABLES = (
+    "curated_artists",
+    "curated_artist_aliases",
+    "curated_tracks",
+    "curated_track_aliases",
+)
+_TABLES = ("listening_events_clean", *_IDENTITY_TABLES, "curated_listening_events")
+
+
+@dataclass(frozen=True, slots=True)
+class MultiUserDataset:
+    directory: Path
+    manifest: dict
+
+    @property
+    def paths(self) -> DataPaths:
+        return DataPaths(self.directory)
+
+
+def read_multi_user_dataset(
+    *,
+    paths: DataPaths = DEFAULT_MULTI_USER_PATHS,
+) -> MultiUserDataset | None:
+    root = paths.data_dir / "datasets"
+    pointer_path = root / "current.json"
+    if not pointer_path.exists():
+        return None
+    pointer = storage._read_json(pointer_path)
+    if pointer["schema_version"] != 1:
+        raise ValueError("Unsupported multi-user dataset schema")
+    directory = storage._generation_directory(root, pointer["generation_id"])
+    if storage._sha256(directory / "manifest.json") != pointer["manifest_sha256"]:
+        raise ValueError("Dataset manifest checksum differs")
+    manifest = storage._read_json(directory / "manifest.json")
+    if (
+        manifest["schema_version"] != 1
+        or manifest["generation_id"] != pointer["generation_id"]
+    ):
+        raise ValueError("Dataset identity differs")
+    dataset = MultiUserDataset(directory, manifest)
+    for name in _TABLES:
+        if (
+            storage._sha256(getattr(dataset.paths, name))
+            != manifest["tables"][name]["sha256"]
+        ):
+            raise ValueError(f"Dataset table checksum differs: {name}")
+    return dataset
+
+
+def _build_clean_events(snapshots: list[storage.UserSnapshot], paths: DataPaths) -> int:
+    paths.interim_dir.mkdir(parents=True)
+    count = 0
+    with TemporaryDirectory(dir=paths.interim_dir) as temporary:
+        batches = []
+        for snapshot in snapshots:
+            user_count = 0
+            for window, file in zip(
+                snapshot.manifest["windows"], snapshot.files, strict=True
+            ):
+                if not file.stat().st_size:
+                    if window["record_count"]:
+                        raise ValueError(
+                            "Empty history chunk has a nonzero record count"
+                        )
+                    continue
+                raw = pl.read_ndjson(file, schema=_RAW_SCHEMA)
+                if raw.height != window["record_count"]:
+                    raise ValueError("History chunk record count differs")
+                cleaned = clean_listening_events(
+                    raw.lazy(),
+                    user_id=snapshot.user_id,
+                    deduplicate=False,
+                ).collect()
+                _validate_clean_events(cleaned)
+                batch = Path(temporary) / f"{len(batches)}.parquet"
+                cleaned.write_parquet(batch)
+                batches.append(batch)
+                user_count += cleaned.height
+            if user_count != snapshot.manifest["record_count"]:
+                raise ValueError("User history record count differs")
+            count += user_count
+        if not count:
+            raise ValueError("Collected histories contain no listening events")
+        pl.concat([pl.scan_parquet(batch) for batch in batches]).sink_parquet(
+            paths.listening_events_clean
+        )
+    return count
+
+
+def build_multi_user_dataset(
+    *,
+    paths: DataPaths = DEFAULT_MULTI_USER_PATHS,
+) -> MultiUserDataset:
+    """Curate pinned full histories together and atomically publish all tables.
+
+    Duplicate listens are preserved. Existing curation rules are reused, with
+    canonical IDs carried forward from the previous multi-user dataset.
+    """
+    root = paths.data_dir / "datasets"
+    root.mkdir(parents=True, exist_ok=True)
+    lock = root / ".writer.lock"
+    with lock.open("x", encoding="utf-8") as stream:
+        stream.write(str(os.getpid()))
+    try:
+        previous = read_multi_user_dataset(paths=paths)
+        snapshots = list(storage.iter_completed_users(paths=paths))
+        if not snapshots:
+            raise ValueError("No completed full histories are available")
+        if len({snapshot.user_id for snapshot in snapshots}) != len(snapshots):
+            raise ValueError("Collected users must have distinct Sonora user IDs")
+        generation_id = str(uuid4())
+        directory = storage._generation_directory(root, generation_id)
+        build_paths = DataPaths(directory)
+        record_count = _build_clean_events(snapshots, build_paths)
+        if previous is not None:
+            build_paths.curated_dir.mkdir(parents=True)
+            for name in _IDENTITY_TABLES:
+                shutil.copyfile(
+                    getattr(previous.paths, name), getattr(build_paths, name)
+                )
+        build_curated_artist_tables(paths=build_paths)
+        build_curated_track_tables(paths=build_paths)
+        build_curated_listening_events(paths=build_paths)
+        if (
+            pl.scan_parquet(build_paths.curated_listening_events)
+            .select(pl.len())
+            .collect()
+            .item()
+            != record_count
+        ):
+            raise ValueError("Curation changed the listening-event count")
+        manifest = {
+            "schema_version": 1,
+            "generation_id": generation_id,
+            "created_at": storage._now(),
+            "record_count": record_count,
+            "deduplicate": False,
+            "identity_source": {
+                "generation_id": previous.manifest["generation_id"],
+                "manifest_sha256": storage._sha256(
+                    previous.directory / "manifest.json"
+                ),
+            }
+            if previous is not None
+            else None,
+            "sources": [
+                {
+                    "username": snapshot.manifest["username"],
+                    "user_id": snapshot.user_id,
+                    "generation_id": snapshot.manifest["generation_id"],
+                    "manifest_sha256": storage._sha256(
+                        snapshot.directory / "manifest.json"
+                    ),
+                    "record_count": snapshot.manifest["record_count"],
+                    "coverage": snapshot.manifest["plan"],
+                }
+                for snapshot in snapshots
+            ],
+            "software": {
+                "sonora": version("sonora"),
+                "lastfm_export": version("lastfm-export"),
+                "polars": pl.__version__,
+                "builder_sha256": storage._sha256(Path(__file__)),
+            },
+            "tables": {
+                name: {"sha256": storage._sha256(getattr(build_paths, name))}
+                for name in _TABLES
+            },
+        }
+        storage._atomic_json(directory / "manifest.json", manifest)
+        storage._atomic_json(
+            root / "current.json",
+            {
+                "schema_version": 1,
+                "generation_id": generation_id,
+                "manifest_sha256": storage._sha256(directory / "manifest.json"),
+            },
+        )
+        return MultiUserDataset(directory, manifest)
+    finally:
+        lock.unlink()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Build the multi-user listening dataset."
+    )
+    parser.add_argument(
+        "--data-dir", type=Path, default=DEFAULT_MULTI_USER_PATHS.data_dir
+    )
+    args = parser.parse_args()
+    dataset = build_multi_user_dataset(paths=DataPaths(args.data_dir))
+    print(
+        f"Dataset ready: {dataset.manifest['record_count']:,} listens in {dataset.directory}"
+    )
+
+
+if __name__ == "__main__":
+    main()
