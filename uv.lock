@@ -1880,15 +1880,15 @@ wheels = [
 
 [[package]]
 name = "lastfm-export"
-version = "0.6.1"
+version = "0.6.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "requests" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/6e/1c/d5fbefec5da9cc9deb5fc72b4415a1869e0f42ebebe40f2c00a3427722e2/lastfm_export-0.6.1.tar.gz", hash = "sha256:ef4cff83aba0980f2222c27030a5b55394bc860a6af8ef701d1db8d96c90ae9d", size = 96739, upload-time = "2026-11-19T00:10:25.75Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f8/99/b63f9dbce4932435f5ac09298778846ff2d913a3b7ed03ae9c923adb2e5f/lastfm_export-0.6.2.tar.gz", hash = "sha256:eb00586293f01e76bd46043fbc40968aeed5a17a65c4efe4a6d5fae7c3f473cb", size = 99821, upload-time = "2026-11-23T15:55:50.889Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/68/fa/62d2ae47b72cd8afedaa26f3401e4a2329d1e7bd4f7491d168e041347596/lastfm_export-0.6.1-py3-none-any.whl", hash = "sha256:743fc1c013e00beba6414d0617d1916ad398f9ce03b0b9dae0cff7e626833d61", size = 47997, upload-time = "2026-11-19T00:10:24.741Z" },
+    { url = "https://files.pythonhosted.org/packages/6b/fe/c238ea38c8f5b647310ffe3bcb2c518137ee0aa22d8da6333c123aa6221c/lastfm_export-0.6.2-py3-none-any.whl", hash = "sha256:542a49ecd1e31d72d93b246ba659d76bc8d9661e168f40d28a529fb7d0b9d05d", size = 49766, upload-time = "2026-11-23T15:55:50.01Z" },
 ]
 
 [package.optional-dependencies]
@@ -4238,7 +4238,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "lastfm-export", extras = ["dotenv"], specifier = ">=0.6.1" },
+    { name = "lastfm-export", extras = ["dotenv"], specifier = ">=0.6.2" },
     { name = "marimo", specifier = ">=0.23.16" },
     { name = "mlflow", specifier = ">=3.17.0" },
     { name = "numpy", specifier = ">=2.0" },
