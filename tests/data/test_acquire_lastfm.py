@@ -14,6 +14,38 @@ def _unix(year, month, day):
     return int(datetime(year, month, day, tzinfo=UTC).timestamp())
 
 
+@pytest.mark.parametrize("persistent", [False, True])
+def test_atomic_checkpoint_retries_windows_access_conflicts(
+    tmp_path, monkeypatch, persistent
+):
+    path = tmp_path / "state.json"
+    acquisition._atomic_json(path, {"version": 1})
+    replace = acquisition.os.replace
+    calls = []
+
+    def conflict(source, target):
+        calls.append(target)
+        if persistent or len(calls) < 3:
+            error = PermissionError("Windows file access conflict")
+            error.winerror = 5
+            raise error
+        replace(source, target)
+
+    monkeypatch.setattr(acquisition.os, "replace", conflict)
+    monkeypatch.setattr(acquisition.time, "sleep", lambda _: None)
+    if persistent:
+        with pytest.raises(PermissionError):
+            acquisition._atomic_json(path, {"version": 2})
+        assert json.loads(path.read_text()) == {"version": 1}
+        assert len(calls) == 6
+    else:
+        acquisition._atomic_json(path, {"version": 2})
+        assert json.loads(path.read_text()) == {"version": 2}
+        assert len(calls) == 3
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+
 class FakeLastFM:
     def __init__(
         self, records, start, *, username="Listener", fail_at=None, bad_months=False
