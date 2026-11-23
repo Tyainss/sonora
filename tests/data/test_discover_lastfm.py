@@ -3,16 +3,60 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
+from lastfm_export.errors import HttpRequestError, LastFMRecentTracksAccessError
 from lastfm_export.models import LastFMUser, UserTopArtist
 
 from sonora.data import acquire_lastfm as storage
-from sonora.data.discover_lastfm import discover_users
+from sonora.data.discover_lastfm import _fetch_connections, discover_users
 from sonora.data.locking import writer_lock
 from sonora.data.paths import DataPaths
 
 
 def artists(prefix, count=20):
     return [f"{prefix}{index}" for index in range(count)]
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_connections_retry_discards_partial_results_and_is_bounded(
+    monkeypatch, persistent
+):
+    calls = []
+    sleeps = []
+
+    def friends():
+        calls.append(1)
+        yield LastFMUser("A")
+        if persistent or len(calls) < 3:
+            raise HttpRequestError(
+                "GET",
+                "",
+                message="Invalid user.getFriends response: Record count differs from the reported total",
+            )
+        yield LastFMUser("B")
+
+    client = SimpleNamespace(username="u", iter_user_friends=friends)
+    monkeypatch.setattr("sonora.data.discover_lastfm.time.sleep", sleeps.append)
+    if persistent:
+        with pytest.raises(HttpRequestError):
+            _fetch_connections(client, lambda _: None)
+    else:
+        assert [u.username for u in _fetch_connections(client, lambda _: None)] == [
+            "A",
+            "B",
+        ]
+    assert len(calls) == 3
+    assert sleeps == [2, 4]
+
+
+def test_connections_does_not_retry_invalid_credentials():
+    def friends():
+        raise HttpRequestError("GET", "", fatal=True, provider_code=10)
+
+    with pytest.raises(HttpRequestError):
+        _fetch_connections(
+            SimpleNamespace(username="u", iter_user_friends=friends),
+            lambda _: pytest.fail("Must not retry credentials"),
+        )
 
 
 class Network:
@@ -89,6 +133,56 @@ def network(monkeypatch, tmp_path):
     return Network(monkeypatch, tmp_path)
 
 
+def test_discovery_messages_explain_decisions_and_completed_user_count(network):
+    network.friends = {"root": ["bad", "good"]}
+    network.artists["bad"] = artists("root")
+    messages = []
+    network.run(max_users=3, notify=messages.append)
+    assert "[root] Accepted" in messages
+    assert "[bad] Rejected: local overlap 20/20 artists" in messages
+    assert any("[good] Discovery progress: 2/3 users complete" == m for m in messages)
+    assert "[root] Found 2 following accounts" in messages
+
+
+def test_persistent_connection_inconsistency_keeps_history_and_explores_other_branches(
+    network, monkeypatch
+):
+    network.friends = {"root": ["bad", "good"]}
+    original = network.client
+    attempts = []
+
+    def clients(username):
+        client = original(username)
+        if username == "bad":
+
+            def inconsistent():
+                attempts.append(1)
+                yield LastFMUser("partial-result")
+                raise HttpRequestError(
+                    "GET",
+                    "",
+                    message="Invalid user.getFriends response: Record count differs from the reported total",
+                )
+
+            client.iter_user_friends = inconsistent
+        return client
+
+    network.client = clients
+    monkeypatch.setattr("sonora.data.discover_lastfm.time.sleep", lambda _: None)
+    state = network.run(max_users=4)
+    assert state["status"] == "exhausted"
+    assert state["collected_users"] == 3
+    assert state["users"]["bad"]["extracted"]
+    assert state["users"]["bad"]["connections_status"] == "unavailable"
+    assert (
+        state["users"]["bad"]["connections_unavailable_reason"]
+        == "inconsistent_pagination"
+    )
+    assert state["users"]["good"]["extracted"]
+    assert "partial-result" not in state["users"]
+    assert len(attempts) == 3
+
+
 def test_empty_dataset_bootstraps_seed_and_stops_before_fetching_connections(network):
     state = network.run(max_users=1)
     assert state["status"] == "target_reached"
@@ -99,6 +193,82 @@ def test_empty_dataset_bootstraps_seed_and_stops_before_fetching_connections(net
     network.run(max_users=1)
     assert network.extract_calls == ["root"]
     assert network.top_calls == ["root"]
+
+
+@pytest.mark.parametrize("phase", ["top_artists", "extract_history", "connections"])
+def test_profile_failures_backtrack_and_preserve_completed_users(
+    network, monkeypatch, phase
+):
+    network.friends = {"root": ["bad", "good"]}
+    client = network.client
+
+    def fail(**kwargs):
+        raise HttpRequestError("GET", "", status_code=404, provider_code=6)
+
+    def clients(username):
+        result = client(username)
+        if username == "bad":
+            if phase == "top_artists":
+                result.iter_user_top_artists = fail
+            if phase == "connections":
+                result.iter_user_friends = fail
+        return result
+
+    network.client = clients
+    if phase == "extract_history":
+        extract = network.extract
+
+        def guarded(**kwargs):
+            if kwargs["lastfm"].username == "bad":
+                raise LastFMRecentTracksAccessError("private history")
+            return extract(**kwargs)
+
+        monkeypatch.setattr(storage, "acquire_user_history", guarded)
+    state = network.run(max_users=4)
+    assert state["status"] == "exhausted"
+    assert state["users"]["good"]["extracted"]
+    bad = state["users"]["bad"]
+    assert bad["last_error"]["operation"] == phase
+    if phase == "connections":
+        assert bad["connections_status"] == "unavailable"
+        assert bad["extracted"]
+        assert state["collected_users"] == 3
+    else:
+        assert not bad["extracted"]
+        assert state["collected_users"] == 2
+    if phase == "extract_history":
+        assert bad["decision"] == "accepted"
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_campaign_records_failure_and_resumes_without_exposing_error_text(
+    network, interrupted
+):
+    original = network.client
+
+    def clients(username):
+        result = original(username)
+
+        def fail(**kwargs):
+            if interrupted:
+                raise KeyboardInterrupt()
+            raise HttpRequestError(
+                "GET", "", provider_code=10, fatal=True, message="private-api-key"
+            )
+
+        result.iter_user_top_artists = fail
+        return result
+
+    network.client = clients
+    with pytest.raises((HttpRequestError, KeyboardInterrupt)):
+        network.run(max_users=1)
+    saved = network.saved()
+    assert saved["status"] == ("interrupted" if interrupted else "failed")
+    assert saved["last_error"]["operation"] == "top_artists"
+    assert saved["last_error"]["username"] == "root"
+    assert "private-api-key" not in json.dumps(saved)
+    network.client = original
+    assert network.run(max_users=1)["status"] == "target_reached"
 
 
 def test_increasing_target_resumes_frontier_and_cached_connections(network):

@@ -2,6 +2,7 @@ import argparse
 import math
 import os
 import random
+import time
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -9,11 +10,53 @@ from pathlib import Path
 from dotenv import load_dotenv
 from lastfm_export.clients.http import HttpClient
 from lastfm_export.clients.lastfm import LastFMClient
+from lastfm_export.errors import HttpRequestError, LastFMRecentTracksAccessError
 
 from sonora.data import acquire_lastfm as storage
 from sonora.data.artist_identity import name_key
 from sonora.data.locking import writer_lock
 from sonora.data.paths import DEFAULT_MULTI_USER_PATHS, DataPaths
+
+
+def _profile_unavailable(exc: Exception) -> bool:
+    return isinstance(exc, LastFMRecentTracksAccessError) or (
+        isinstance(exc, HttpRequestError)
+        and not exc.fatal
+        and not exc.retryable
+        and (exc.provider_code in {6, 17} or exc.status_code == 404)
+    )
+
+
+def _failure_details(exc: BaseException, operation: str, username: str | None) -> dict:
+    return {
+        "observed_at": storage._now(),
+        "operation": operation,
+        "username": username,
+        "error_type": type(exc).__name__,
+        "provider_code": getattr(exc, "provider_code", None),
+        "http_status": getattr(exc, "status_code", None),
+    }
+
+
+def _inconsistent_connections(exc: Exception) -> bool:
+    return (
+        isinstance(exc, HttpRequestError)
+        and not exc.fatal
+        and (exc.message or "").startswith("Invalid user.getFriends response:")
+    )
+
+
+def _fetch_connections(client: LastFMClient, announce: Callable[[str], None]) -> list:
+    for attempt in range(3):
+        try:
+            return list(client.iter_user_friends())
+        except HttpRequestError as exc:
+            inconsistent = _inconsistent_connections(exc)
+            if exc.fatal or not (exc.retryable or inconsistent) or attempt == 2:
+                raise
+            announce(f"{client.username}: retrying connections ({attempt + 2}/3)")
+            time.sleep(2 ** (attempt + 1))
+    raise AssertionError("Connection retry budget exhausted")
 
 
 def discover_users(
@@ -31,8 +74,9 @@ def discover_users(
     """Expand a resumable following graph using fixed campaign decisions.
 
     Seeds skip the parent comparison but follow eligibility and dataset rules.
-    Only published full histories count toward max_users. API or storage errors
-    stop the run; retrying resumes the current candidate without reversing decisions.
+    Only published full histories count toward max_users. Unavailable profiles
+    are recorded and skipped; global API and storage failures stop the run.
+    Retrying preserves candidate decisions and completed extractions.
     """
     if type(max_users) is not int or max_users < 1:
         raise ValueError("max_users must be a positive integer")
@@ -87,6 +131,8 @@ def discover_users(
                 "stack": [],
                 "seed_index": 0,
             }
+        operation = "load_histories"
+        active_username = None
         users = state["users"]
 
         def save() -> None:
@@ -110,8 +156,10 @@ def discover_users(
             return key
 
         def top_artists(key: str) -> set[str]:
+            nonlocal operation, active_username
             node = users[key]
             if node["top_artists"] is None:
+                operation, active_username = "top_artists", node["username"]
                 seen = set()
                 artists = []
                 client = client_for_user(node["username"])
@@ -129,128 +177,197 @@ def discover_users(
                 save()
             return {name_key(artist["artist_name"]) for artist in node["top_artists"]}
 
-        collected = {}
-        for snapshot in storage.iter_completed_users(paths=paths):
-            key = register(snapshot.manifest["username"])
-            collected[key] = snapshot
-            node = users[key]
-            node["extracted"] = True
-            node["user_id"] = snapshot.user_id
-            if node["decision"] is None:
-                node["decision"] = "existing"
-        if any(
-            node["extracted"] and key not in collected for key, node in users.items()
-        ):
-            raise ValueError("A previously collected history is missing")
-        state["status"] = "running"
-        state["max_users"] = max_users
-        state["collected_users"] = len(collected)
-        save()
-        if len(collected) < max_users:
-            for key in collected:
-                top_artists(key)
-
-        while len(collected) < max_users:
-            if not state["stack"]:
-                seed_keys = list(seed_names)
-                if state["seed_index"] == len(seed_keys):
-                    break
-                seed_key = seed_keys[state["seed_index"]]
-                state["seed_index"] += 1
-                key = register(seed_names[seed_key])
-                if not users[key]["entered"]:
-                    users[key]["entered"] = True
-                    state["stack"].append(key)
-                save()
-                continue
-            key = state["stack"][-1]
-            node = users[key]
-            if node["decision"] is None:
-                artists = top_artists(key)
-                parent = node["parent"]
-                local = (
-                    len(artists & top_artists(parent)) if parent is not None else None
-                )
-                passes_local = len(artists) == 20 and (
-                    local is None or local < overlap_threshold
-                )
-                similar = (
-                    sum(
-                        len(artists & top_artists(other)) >= overlap_threshold
-                        for other in collected
-                    )
-                    if passes_local
-                    else None
-                )
-                total = len(collected)
-                share = (similar / total if total else 0.0) if passes_local else None
-                if len(artists) < 20:
-                    reason = "fewer_than_20_artists"
-                elif local is not None and local >= overlap_threshold:
-                    reason = "local_overlap"
-                elif share > max_similar_share:
-                    reason = "dataset_overlap"
-                else:
-                    reason = "accepted"
-                node.update(
-                    decision="accepted" if reason == "accepted" else "rejected",
-                    reason=reason,
-                    evaluated_at=storage._now(),
-                    local_overlap=local,
-                    similar_users=similar,
-                    compared_users=total,
-                    similar_user_share=share,
-                    compared_usernames=sorted(collected) if passes_local else [],
-                )
-                save()
-                announce(f"{node['username']}: {reason}")
-            if node["decision"] == "rejected":
-                state["stack"].pop()
-                save()
-                continue
-            if not node["extracted"]:
-                snapshot = storage.acquire_user_history(
-                    lastfm=client_for_user(node["username"]),
-                    paths=paths,
-                    cutoff=datetime.fromtimestamp(state["cutoff_unix"], UTC),
-                    notify=announce,
-                )
+        try:
+            collected = {}
+            for snapshot in storage.iter_completed_users(paths=paths):
+                key = register(snapshot.manifest["username"])
                 collected[key] = snapshot
-                node.update(
-                    extracted=True,
-                    user_id=snapshot.user_id,
-                    extracted_at=storage._now(),
-                )
-                state["collected_users"] = len(collected)
-                save()
-                if len(collected) >= max_users:
-                    break
-            if node["connections"] is None:
-                connections = set()
-                for friend in client_for_user(node["username"]).iter_user_friends():
-                    friend_key = register(friend.username, key)
-                    connections.add(friend_key)
-                candidates = sorted(connections)
-                random.Random(f"{random_seed}:{key}").shuffle(candidates)
-                node["connections"] = candidates
-                node["connections_observed_at"] = storage._now()
-                save()
-            while node["cursor"] < len(node["connections"]):
-                candidate = node["connections"][node["cursor"]]
-                node["cursor"] += 1
-                if not users[candidate]["entered"]:
-                    users[candidate]["entered"] = True
-                    state["stack"].append(candidate)
+                node = users[key]
+                node["extracted"] = True
+                node["user_id"] = snapshot.user_id
+                if node["decision"] is None:
+                    node["decision"] = "existing"
+            if any(
+                node["extracted"] and key not in collected
+                for key, node in users.items()
+            ):
+                raise ValueError("A previously collected history is missing")
+            state["status"] = "running"
+            state["max_users"] = max_users
+            state["collected_users"] = len(collected)
+            save()
+            if len(collected) < max_users:
+                for key in collected:
+                    top_artists(key)
+
+            while len(collected) < max_users:
+                if not state["stack"]:
+                    seed_keys = list(seed_names)
+                    if state["seed_index"] == len(seed_keys):
+                        break
+                    seed_key = seed_keys[state["seed_index"]]
+                    state["seed_index"] += 1
+                    key = register(seed_names[seed_key])
+                    if not users[key]["entered"]:
+                        users[key]["entered"] = True
+                        state["stack"].append(key)
                     save()
-                    break
-            else:
-                state["stack"].pop()
-                save()
-        state["status"] = (
-            "target_reached" if len(collected) >= max_users else "exhausted"
-        )
-        save()
-        return state
+                    continue
+                key = state["stack"][-1]
+                node = users[key]
+                if node["decision"] is None:
+                    try:
+                        artists = top_artists(key)
+                    except Exception as exc:
+                        if not _profile_unavailable(exc):
+                            raise
+                        node["availability"] = "unavailable"
+                        node["last_error"] = _failure_details(
+                            exc, operation, node["username"]
+                        )
+                        state["stack"].pop()
+                        save()
+                        announce(f"{node['username']}: profile unavailable")
+                        continue
+                    parent = node["parent"]
+                    local = (
+                        len(artists & top_artists(parent))
+                        if parent is not None
+                        else None
+                    )
+                    passes_local = len(artists) == 20 and (
+                        local is None or local < overlap_threshold
+                    )
+                    similar = (
+                        sum(
+                            len(artists & top_artists(other)) >= overlap_threshold
+                            for other in collected
+                        )
+                        if passes_local
+                        else None
+                    )
+                    total = len(collected)
+                    share = (
+                        (similar / total if total else 0.0) if passes_local else None
+                    )
+                    if len(artists) < 20:
+                        reason = "fewer_than_20_artists"
+                    elif local is not None and local >= overlap_threshold:
+                        reason = "local_overlap"
+                    elif share > max_similar_share:
+                        reason = "dataset_overlap"
+                    else:
+                        reason = "accepted"
+                    node.update(
+                        decision="accepted" if reason == "accepted" else "rejected",
+                        reason=reason,
+                        evaluated_at=storage._now(),
+                        local_overlap=local,
+                        similar_users=similar,
+                        compared_users=total,
+                        similar_user_share=share,
+                        compared_usernames=sorted(collected) if passes_local else [],
+                    )
+                    save()
+                    announce(f"{node['username']}: {reason}")
+                if node["decision"] == "rejected":
+                    state["stack"].pop()
+                    save()
+                    continue
+                if not node["extracted"]:
+                    operation, active_username = "extract_history", node["username"]
+                    try:
+                        snapshot = storage.acquire_user_history(
+                            lastfm=client_for_user(node["username"]),
+                            paths=paths,
+                            cutoff=datetime.fromtimestamp(state["cutoff_unix"], UTC),
+                            notify=announce,
+                        )
+                    except Exception as exc:
+                        if not _profile_unavailable(exc):
+                            raise
+                        node["availability"] = "unavailable"
+                        node["last_error"] = _failure_details(
+                            exc, operation, node["username"]
+                        )
+                        state["stack"].pop()
+                        save()
+                        announce(f"{node['username']}: history unavailable")
+                        continue
+                    collected[key] = snapshot
+                    node.update(
+                        extracted=True,
+                        user_id=snapshot.user_id,
+                        extracted_at=storage._now(),
+                    )
+                    state["collected_users"] = len(collected)
+                    save()
+                    if len(collected) >= max_users:
+                        break
+                if node["connections"] is None:
+                    operation, active_username = "connections", node["username"]
+                    try:
+                        friends = _fetch_connections(
+                            client_for_user(node["username"]), announce
+                        )
+                        node["connections_status"] = "available"
+                    except Exception as exc:
+                        if not (
+                            _profile_unavailable(exc) or _inconsistent_connections(exc)
+                        ):
+                            raise
+                        friends = []
+                        node["connections_status"] = "unavailable"
+                        node["connections_unavailable_reason"] = (
+                            "inconsistent_pagination"
+                            if _inconsistent_connections(exc)
+                            else "profile_unavailable"
+                        )
+                        node["last_error"] = _failure_details(
+                            exc, operation, node["username"]
+                        )
+                        announce(f"{node['username']}: connections unavailable")
+                    connections = set()
+                    for friend in friends:
+                        friend_key = register(friend.username, key)
+                        connections.add(friend_key)
+                    candidates = sorted(connections)
+                    random.Random(f"{random_seed}:{key}").shuffle(candidates)
+                    node["connections"] = candidates
+                    node["connections_observed_at"] = storage._now()
+                    save()
+                while node["cursor"] < len(node["connections"]):
+                    candidate = node["connections"][node["cursor"]]
+                    node["cursor"] += 1
+                    if not users[candidate]["entered"]:
+                        users[candidate]["entered"] = True
+                        state["stack"].append(candidate)
+                        save()
+                        break
+                else:
+                    state["stack"].pop()
+                    save()
+            state["status"] = (
+                "target_reached" if len(collected) >= max_users else "exhausted"
+            )
+            save()
+            return state
+        except BaseException as exc:
+            # Reload the durable state in case the last save succeeded before raising.
+            try:
+                saved = storage._read_json(path) if path.exists() else state
+                saved["status"] = (
+                    "interrupted"
+                    if isinstance(exc, (KeyboardInterrupt, SystemExit))
+                    else "failed"
+                )
+                saved["last_error"] = _failure_details(exc, operation, active_username)
+                saved["updated_at"] = storage._now()
+                storage._atomic_json(path, saved)
+            except OSError:
+                pass
+            raise
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Discover and collect Last.fm users.")
