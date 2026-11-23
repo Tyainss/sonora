@@ -120,6 +120,7 @@ def synchronize_user_history(
             directory, state, lastfm, notify or (lambda _: None)
         )
 
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Update collected Last.fm histories.")
     group = parser.add_mutually_exclusive_group()
@@ -163,7 +164,7 @@ def main() -> None:
                 if args.to_unix is not None
                 else None,
                 overlap_days=args.overlap_days,
-                notify=lambda message: print(message, flush=True),
+                notify=storage._print_progress,
             )
         except Exception as exc:
             if not args.all:

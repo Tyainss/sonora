@@ -54,7 +54,10 @@ def _fetch_connections(client: LastFMClient, announce: Callable[[str], None]) ->
             inconsistent = _inconsistent_connections(exc)
             if exc.fatal or not (exc.retryable or inconsistent) or attempt == 2:
                 raise
-            announce(f"{client.username}: retrying connections ({attempt + 2}/3)")
+            reason = "inconsistent pagination" if inconsistent else "request failed"
+            announce(
+                f"[{client.username}] Connections {reason} | retry {attempt + 2}/3 in {2 ** (attempt + 1)}s"
+            )
             time.sleep(2 ** (attempt + 1))
     raise AssertionError("Connection retry budget exhausted")
 
@@ -178,6 +181,7 @@ def discover_users(
             return {name_key(artist["artist_name"]) for artist in node["top_artists"]}
 
         try:
+            announce("Discovery: checking completed histories before resuming")
             collected = {}
             for snapshot in storage.iter_completed_users(paths=paths):
                 key = register(snapshot.manifest["username"])
@@ -187,6 +191,7 @@ def discover_users(
                 node["user_id"] = snapshot.user_id
                 if node["decision"] is None:
                     node["decision"] = "existing"
+                announce(f"[{node['username']}] Completed history verified; reusing it")
             if any(
                 node["extracted"] and key not in collected
                 for key, node in users.items()
@@ -196,6 +201,9 @@ def discover_users(
             state["max_users"] = max_users
             state["collected_users"] = len(collected)
             save()
+            announce(
+                f"Discovery progress: {len(collected)}/{max_users} users complete | cutoff {datetime.fromtimestamp(state['cutoff_unix'], UTC).isoformat()}"
+            )
             if len(collected) < max_users:
                 for key in collected:
                     top_artists(key)
@@ -227,7 +235,9 @@ def discover_users(
                         )
                         state["stack"].pop()
                         save()
-                        announce(f"{node['username']}: profile unavailable")
+                        announce(
+                            f"[{node['username']}] Profile unavailable; continuing other branches"
+                        )
                         continue
                     parent = node["parent"]
                     local = (
@@ -269,7 +279,15 @@ def discover_users(
                         compared_usernames=sorted(collected) if passes_local else [],
                     )
                     save()
-                    announce(f"{node['username']}: {reason}")
+                    if reason == "accepted":
+                        detail = "Accepted"
+                    elif reason == "fewer_than_20_artists":
+                        detail = f"Rejected: only {len(artists)}/20 distinct artists"
+                    elif reason == "local_overlap":
+                        detail = f"Rejected: local overlap {local}/20 artists"
+                    else:
+                        detail = f"Rejected: highly similar to {similar}/{total} collected users ({share:.1%})"
+                    announce(f"[{node['username']}] {detail}")
                 if node["decision"] == "rejected":
                     state["stack"].pop()
                     save()
@@ -292,7 +310,9 @@ def discover_users(
                         )
                         state["stack"].pop()
                         save()
-                        announce(f"{node['username']}: history unavailable")
+                        announce(
+                            f"[{node['username']}] History unavailable; continuing other branches"
+                        )
                         continue
                     collected[key] = snapshot
                     node.update(
@@ -302,6 +322,9 @@ def discover_users(
                     )
                     state["collected_users"] = len(collected)
                     save()
+                    announce(
+                        f"[{node['username']}] Discovery progress: {len(collected)}/{max_users} users complete"
+                    )
                     if len(collected) >= max_users:
                         break
                 if node["connections"] is None:
@@ -326,7 +349,9 @@ def discover_users(
                         node["last_error"] = _failure_details(
                             exc, operation, node["username"]
                         )
-                        announce(f"{node['username']}: connections unavailable")
+                        announce(
+                            f"[{node['username']}] Connections unavailable ({node['connections_unavailable_reason'].replace('_', ' ')}); continuing other branches"
+                        )
                     connections = set()
                     for friend in friends:
                         friend_key = register(friend.username, key)
@@ -336,6 +361,10 @@ def discover_users(
                     node["connections"] = candidates
                     node["connections_observed_at"] = storage._now()
                     save()
+                    if node["connections_status"] == "available":
+                        announce(
+                            f"[{node['username']}] Found {len(candidates)} following accounts"
+                        )
                 while node["cursor"] < len(node["connections"]):
                     candidate = node["connections"][node["cursor"]]
                     node["cursor"] += 1
@@ -400,9 +429,11 @@ def main() -> None:
         random_seed=args.random_seed,
         overlap_threshold=args.overlap_threshold,
         max_similar_share=args.max_similar_share,
-        notify=lambda message: print(message, flush=True),
+        notify=storage._print_progress,
     )
-    print(f"Discovery {state['status']}: {state['collected_users']} collected users.")
+    storage._print_progress(
+        f"Discovery {state['status'].replace('_', ' ')} | {state['collected_users']}/{state['max_users']} users complete"
+    )
 
 
 if __name__ == "__main__":

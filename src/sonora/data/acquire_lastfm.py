@@ -33,6 +33,11 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _print_progress(message: str) -> None:
+    timestamp = datetime.fromisoformat(_now()).strftime("%Y-%m-%d %H:%M:%S UTC")
+    print(f"{timestamp} | {message}", flush=True)
+
+
 def _date_range(start: int, end: int) -> str:
     first = datetime.fromtimestamp(start, UTC).date().isoformat()
     last = datetime.fromtimestamp(end, UTC).date().isoformat()
@@ -376,6 +381,14 @@ def _collect_pending(
     generation = _generation_directory(directory, state["generation_id"])
     page_size = state["plan"]["page_size"]
     software = _software()
+    username = state["username"]
+    activity = (
+        "Synchronization" if state.get("operation") == "sync" else "History extraction"
+    )
+    announce(
+        f"[{username}] {activity} | {_date_range(state['plan']['from_unix'], state['plan']['to_unix'])} UTC | "
+        f"{sum(w['record_count'] for w in state['windows']):,} scrobbles already saved"
+    )
 
     def rejected(report: WindowReport) -> None:
         nonlocal state
@@ -392,7 +405,10 @@ def _collect_pending(
         }
         _atomic_json(pending, updated)
         state = updated
-        announce(f"Retrying {_date_range(report.from_unix, report.to_unix)} UTC")
+        announce(
+            f"[{username}] Verification failed | {_date_range(report.from_unix, report.to_unix)} UTC | "
+            f"{'; '.join(report.violations)}"
+        )
 
     for lower, upper in _missing_ranges(state):
         for result in iter_verified_scrobble_windows(
@@ -416,10 +432,16 @@ def _collect_pending(
             _atomic_json(pending, updated)
             state = updated
             announce(
-                f"Saved {checkpoint['record_count']:,} scrobbles for "
-                f"{_date_range(checkpoint['from_unix'], checkpoint['to_unix'])} UTC"
+                f"[{username}] Saved {checkpoint['record_count']:,} scrobbles | "
+                f"{_date_range(checkpoint['from_unix'], checkpoint['to_unix'])} UTC | "
+                f"{sum(w['record_count'] for w in state['windows']):,} saved total for user | "
+                f"{len(state['windows'])} periods verified"
             )
-    return _publish(directory, state)
+    snapshot = _publish(directory, state)
+    announce(
+        f"[{username}] {activity} complete | {snapshot.manifest['record_count']:,} scrobbles"
+    )
+    return snapshot
 
 
 def acquire_user_history(
@@ -454,8 +476,14 @@ def acquire_user_history(
         announce = notify or (lambda _: None)
         try:
             current = _read_published(directory, username)
-            if current is not None and user_id is not None and current.user_id != user_id:
-                raise ValueError("Sonora user identity differs from the existing history")
+            if (
+                current is not None
+                and user_id is not None
+                and current.user_id != user_id
+            ):
+                raise ValueError(
+                    "Sonora user identity differs from the existing history"
+                )
             if current is not None and current.is_full_history:
                 pending_path = directory / "pending.json"
                 if (
@@ -467,7 +495,9 @@ def acquire_user_history(
                         pending_path.unlink()
                     except OSError:
                         pass
-                announce(f"Reusing completed history for {username}")
+                announce(
+                    f"[{username}] Reusing completed history | {current.manifest['record_count']:,} scrobbles"
+                )
                 return current
             if current is not None and from_unix is not None:
                 plan = current.manifest["plan"]
@@ -494,10 +524,14 @@ def acquire_user_history(
             else:
                 upper = int((cutoff or datetime.now(UTC)).timestamp())
                 lower = (
-                    lastfm.get_user_history_start_unix() if from_unix is None else from_unix
+                    lastfm.get_user_history_start_unix()
+                    if from_unix is None
+                    else from_unix
                 )
                 if not 0 <= lower <= upper:
-                    raise ValueError("Full-history lower bound must not exceed the cutoff")
+                    raise ValueError(
+                        "Full-history lower bound must not exceed the cutoff"
+                    )
                 generation_id = str(uuid4())
                 generation = _generation_directory(directory, generation_id)
                 (generation / "chunks").mkdir(parents=True)
@@ -506,7 +540,8 @@ def acquire_user_history(
                     "state": "collecting",
                     "generation_id": generation_id,
                     "username": username.strip(),
-                    "user_id": user_id or (current.user_id if current else str(uuid4())),
+                    "user_id": user_id
+                    or (current.user_id if current else str(uuid4())),
                     "created_at": _now(),
                     "plan": {
                         "policy": _POLICY,
@@ -533,6 +568,7 @@ def acquire_user_history(
             except OSError:
                 pass
             raise
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(
@@ -580,7 +616,7 @@ def main() -> None:
         cutoff=datetime.fromtimestamp(args.to_unix, UTC)
         if args.to_unix is not None
         else None,
-        notify=lambda message: print(message, flush=True),
+        notify=_print_progress,
     )
     print(
         f"History ready: {snapshot.manifest['record_count']:,} scrobbles. "

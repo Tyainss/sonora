@@ -14,6 +14,15 @@ def _unix(year, month, day):
     return int(datetime(year, month, day, tzinfo=UTC).timestamp())
 
 
+def test_cli_progress_prints_utc_timestamp(monkeypatch, capsys):
+    monkeypatch.setattr(acquisition, "_now", lambda: "2026-11-22T21:00:00+00:00")
+    acquisition._print_progress("[Listener] Saved 5 scrobbles")
+    assert (
+        capsys.readouterr().out
+        == "2026-11-22 21:00:00 UTC | [Listener] Saved 5 scrobbles\n"
+    )
+
+
 @pytest.mark.parametrize("persistent", [False, True])
 def test_atomic_checkpoint_retries_windows_access_conflicts(
     tmp_path, monkeypatch, persistent
@@ -43,7 +52,6 @@ def test_atomic_checkpoint_retries_windows_access_conflicts(
         assert json.loads(path.read_text()) == {"version": 2}
         assert len(calls) == 3
     assert not list(tmp_path.glob("*.tmp"))
-
 
 
 class FakeLastFM:
@@ -114,6 +122,32 @@ def _collect(history, client=None, **kwargs):
         paths=paths,
         cutoff=kwargs.pop("cutoff", cutoff),
         **kwargs,
+    )
+
+
+def test_history_logs_identify_user_running_total_and_completion(history):
+    messages = []
+    snapshot = _collect(history, notify=messages.append)
+    saved = [m for m in messages if "Saved " in m]
+    assert len(saved) == 2
+    assert all(m.startswith("[Listener] Saved ") for m in saved)
+    assert all("UTC" in m and "saved total for user" in m for m in saved)
+    assert "5 saved total for user" in saved[-1]
+    assert messages[-1] == "[Listener] History extraction complete | 5 scrobbles"
+    assert snapshot.manifest["record_count"] == 5
+
+
+def test_verification_logs_identify_user_and_failure_reason(history):
+    _, records, lower, _ = history
+    messages = []
+    _collect(
+        history, FakeLastFM(records, lower, bad_months=True), notify=messages.append
+    )
+    failures = [m for m in messages if "Verification failed" in m]
+    assert failures
+    assert all(
+        m.startswith("[Listener]") and "UTC" in m and "simulated monthly mismatch" in m
+        for m in failures
     )
 
 
