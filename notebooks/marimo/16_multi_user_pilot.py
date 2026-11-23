@@ -146,6 +146,27 @@ def _(analyze_dataset, dataset, mo):
 
 
 @app.cell(hide_code=True)
+def _(dataset, mo):
+    if dataset is not None and "undated_record_count" in dataset.manifest:
+        _sources = dataset.manifest["sources"]
+        _affected = [
+            f"- **{source['username']}** — {source['undated_record_count']:,} records"
+            for source in _sources
+            if source["undated_record_count"]
+        ]
+        _details = "\n        ".join(_affected)
+        mo.md(f"""
+        ### Undated records
+
+        **{dataset.manifest['undated_record_count']:,} records** have timestamps before 2002.
+        The snapshot keeps them in a separate table and excludes them from the listening metrics.
+
+        {_details}
+        """)
+    return
+
+
+@app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
     ## Listening activity and artist coverage

@@ -17,7 +17,10 @@ class FakeLastFM:
         self.records = records
 
     def get_user_history_start_unix(self):
-        return int(datetime(2024, 2, 1, tzinfo=UTC).timestamp())
+        default = int(datetime(2024, 2, 1, tzinfo=UTC).timestamp())
+        return min(
+            default, min((r.timestamp_unix for r in self.records), default=default)
+        )
 
     def fetch_recent_tracks_window(self, *, from_unix, to_unix, page_size):
         records = sorted(
@@ -70,6 +73,7 @@ def test_combines_users_and_preserves_duplicates_with_shared_canonical_ids(histo
     events = pl.read_parquet(dataset.paths.curated_listening_events)
     clean = pl.read_parquet(dataset.paths.listening_events_clean)
     assert events.height == clean.height == dataset.manifest["record_count"] == 4
+
     assert events.filter(pl.col("user_id") == "first-id").height == 2
     aliases = pl.read_parquet(dataset.paths.curated_artist_aliases)
     artist_id = aliases.filter(pl.col("observed_artist_name") == "Artist")[
@@ -86,6 +90,25 @@ def test_combines_users_and_preserves_duplicates_with_shared_canonical_ids(histo
     assert (
         curation.read_multi_user_dataset(paths=histories).directory == dataset.directory
     )
+
+
+def test_keeps_punctuation_only_artists_as_distinct_exact_names(tmp_path):
+    paths = DataPaths(tmp_path)
+    collect(paths, "first", [record("!!!"), record("!!!"), record("@"), record()])
+    first = curation.build_multi_user_dataset(paths=paths)
+    aliases = pl.read_parquet(first.paths.curated_artist_aliases)
+    assert aliases["artist_id"].n_unique() == 3
+
+    collect(paths, "second", [record("!!!"), record("?")])
+    second = curation.build_multi_user_dataset(paths=paths)
+    updated = pl.read_parquet(second.paths.curated_artist_aliases)
+    assert updated["artist_id"].n_unique() == 4
+    assert aliases.join(updated, on=aliases.columns).height == aliases.height
+    events = pl.read_parquet(second.paths.curated_listening_events)
+    artist_id = updated.filter(pl.col("observed_artist_name") == "!!!")[
+        "artist_id"
+    ].item()
+    assert events.filter(pl.col("artist_id") == artist_id).height == 3
 
 
 def test_rebuild_keeps_existing_artist_and_track_ids_when_new_user_is_added(tmp_path):
@@ -237,3 +260,35 @@ def test_failed_publication_preserves_previous_dataset(histories, monkeypatch):
     assert (
         curation.read_multi_user_dataset(paths=histories).directory == first.directory
     )
+
+
+def test_pre_service_records_are_quarantined_with_occurrences_and_original_timestamp(
+    tmp_path,
+):
+    paths = DataPaths(tmp_path)
+    undated = Scrobble(
+        "Other Artist", "Unknown date", None, curation._DATED_HISTORY_START - 1
+    )
+    boundary = Scrobble("Artist", "At cutoff", None, curation._DATED_HISTORY_START)
+    acquire_user_history(
+        lastfm=FakeLastFM("first", [undated, undated, boundary]),
+        paths=paths,
+        cutoff=datetime(2002, 1, 1, tzinfo=UTC),
+        user_id="first-id",
+    )
+    dataset = curation.build_multi_user_dataset(paths=paths)
+    assert curation.read_multi_user_dataset(paths=paths) == dataset
+    assert dataset.manifest["record_count"] == 1
+    assert dataset.manifest["undated_record_count"] == 2
+    assert dataset.manifest["sources"][0]["record_count"] == 3
+    assert dataset.manifest["sources"][0]["undated_record_count"] == 2
+    quarantined = pl.read_parquet(dataset.paths.undated_listening_events)
+    assert (
+        quarantined["timestamp_unix"].to_list()
+        == [curation._DATED_HISTORY_START - 1] * 2
+    )
+    assert quarantined["listened_at"].null_count() == 2
+    assert quarantined["date_status"].unique().to_list() == ["before_lastfm_start"]
+    assert quarantined["user_id"].unique().to_list() == ["first-id"]
+    dated = pl.read_parquet(dataset.paths.curated_listening_events)
+    assert dated["listened_at"].to_list() == [datetime(2002, 1, 1, tzinfo=UTC)]

@@ -39,6 +39,7 @@ def build_curated_artist_tables(
     paths: DataPaths = DEFAULT_DATA_PATHS,
     candidate_config: ArtistCandidateConfig = DEFAULT_ARTIST_CANDIDATE_CONFIG,
     resolution_config: ArtistResolutionConfig = DEFAULT_ARTIST_RESOLUTION_CONFIG,
+    keep_unmatchable_names: bool = False,
 ) -> CuratedArtistBuild:
     """Build canonical artist and alias tables while preserving existing artist IDs."""
     if not paths.listening_events_clean.is_file():
@@ -53,6 +54,7 @@ def build_curated_artist_tables(
         candidate_config=candidate_config,
         resolution_config=resolution_config,
         existing_aliases=existing_aliases,
+        keep_unmatchable_names=keep_unmatchable_names,
     )
     artists, artist_aliases = materialize_artist_tables(
         events,

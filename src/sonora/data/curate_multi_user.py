@@ -1,6 +1,7 @@
 import argparse
 import shutil
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -39,6 +40,18 @@ _IDENTITY_TABLES = (
     "curated_track_aliases",
 )
 _TABLES = ("listening_events_clean", *_IDENTITY_TABLES, "curated_listening_events")
+_ALL_TABLES = (*_TABLES, "undated_listening_events")
+_DATED_HISTORY_START = int(datetime(2002, 1, 1, tzinfo=UTC).timestamp())
+_UNDATED_SCHEMA = {
+    "user_id": pl.String,
+    "artist_name": pl.String,
+    "track_name": pl.String,
+    "album_name": pl.String,
+    "mbid": pl.String,
+    "timestamp_unix": pl.Int64,
+    "listened_at": pl.Datetime("us", "UTC"),
+    "date_status": pl.String,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,19 +73,19 @@ def read_multi_user_dataset(
     if not pointer_path.exists():
         return None
     pointer = storage._read_json(pointer_path)
-    if pointer["schema_version"] != 1:
+    if pointer["schema_version"] not in {1, 2}:
         raise ValueError("Unsupported multi-user dataset schema")
     directory = storage._generation_directory(root, pointer["generation_id"])
     if storage._sha256(directory / "manifest.json") != pointer["manifest_sha256"]:
         raise ValueError("Dataset manifest checksum differs")
     manifest = storage._read_json(directory / "manifest.json")
     if (
-        manifest["schema_version"] != 1
+        manifest["schema_version"] != pointer["schema_version"]
         or manifest["generation_id"] != pointer["generation_id"]
     ):
         raise ValueError("Dataset identity differs")
     dataset = MultiUserDataset(directory, manifest)
-    for name in _TABLES:
+    for name in _ALL_TABLES if manifest["schema_version"] == 2 else _TABLES:
         if (
             storage._sha256(getattr(dataset.paths, name))
             != manifest["tables"][name]["sha256"]
@@ -81,13 +94,18 @@ def read_multi_user_dataset(
     return dataset
 
 
-def _build_clean_events(snapshots: list[storage.UserSnapshot], paths: DataPaths) -> int:
+def _build_clean_events(
+    snapshots: list[storage.UserSnapshot], paths: DataPaths
+) -> tuple[int, dict[str, int]]:
     paths.interim_dir.mkdir(parents=True)
     count = 0
+    undated_counts = {}
+    undated_batches = []
     with TemporaryDirectory(dir=paths.interim_dir) as temporary:
         batches = []
         for snapshot in snapshots:
             user_count = 0
+            undated_count = 0
             for window, file in zip(
                 snapshot.manifest["windows"], snapshot.files, strict=True
             ):
@@ -100,6 +118,21 @@ def _build_clean_events(snapshots: list[storage.UserSnapshot], paths: DataPaths)
                 raw = pl.read_ndjson(file, schema=_RAW_SCHEMA)
                 if raw.height != window["record_count"]:
                     raise ValueError("History chunk record count differs")
+                undated = raw.filter(pl.col("timestamp_unix") < _DATED_HISTORY_START)
+                if not undated.is_empty():
+                    undated_batches.append(
+                        undated.with_columns(
+                            pl.lit(snapshot.user_id).alias("user_id"),
+                            pl.lit(None, dtype=pl.Datetime("us", "UTC")).alias(
+                                "listened_at"
+                            ),
+                            pl.lit("before_lastfm_start").alias("date_status"),
+                        ).select(list(_UNDATED_SCHEMA))
+                    )
+                    undated_count += undated.height
+                    raw = raw.filter(pl.col("timestamp_unix") >= _DATED_HISTORY_START)
+                if raw.is_empty():
+                    continue
                 cleaned = clean_listening_events(
                     raw.lazy(),
                     user_id=snapshot.user_id,
@@ -110,15 +143,23 @@ def _build_clean_events(snapshots: list[storage.UserSnapshot], paths: DataPaths)
                 cleaned.write_parquet(batch)
                 batches.append(batch)
                 user_count += cleaned.height
-            if user_count != snapshot.manifest["record_count"]:
+            if user_count + undated_count != snapshot.manifest["record_count"]:
                 raise ValueError("User history record count differs")
             count += user_count
+            undated_counts[snapshot.user_id] = undated_count
         if not count:
             raise ValueError("Collected histories contain no listening events")
         pl.concat([pl.scan_parquet(batch) for batch in batches]).sink_parquet(
             paths.listening_events_clean
         )
-    return count
+    paths.curated_dir.mkdir(parents=True, exist_ok=True)
+    undated = (
+        pl.concat(undated_batches)
+        if undated_batches
+        else pl.DataFrame(schema=_UNDATED_SCHEMA)
+    )
+    undated.write_parquet(paths.undated_listening_events)
+    return count, undated_counts
 
 
 def build_multi_user_dataset(
@@ -143,14 +184,13 @@ def build_multi_user_dataset(
         generation_id = str(uuid4())
         directory = storage._generation_directory(root, generation_id)
         build_paths = DataPaths(directory)
-        record_count = _build_clean_events(snapshots, build_paths)
+        record_count, undated_counts = _build_clean_events(snapshots, build_paths)
         if previous is not None:
-            build_paths.curated_dir.mkdir(parents=True)
             for name in _IDENTITY_TABLES:
                 shutil.copyfile(
                     getattr(previous.paths, name), getattr(build_paths, name)
                 )
-        build_curated_artist_tables(paths=build_paths)
+        build_curated_artist_tables(paths=build_paths, keep_unmatchable_names=True)
         build_curated_track_tables(paths=build_paths)
         build_curated_listening_events(paths=build_paths)
         if (
@@ -162,10 +202,12 @@ def build_multi_user_dataset(
         ):
             raise ValueError("Curation changed the listening-event count")
         manifest = {
-            "schema_version": 1,
+            "schema_version": 2,
             "generation_id": generation_id,
             "created_at": storage._now(),
             "record_count": record_count,
+            "undated_record_count": sum(undated_counts.values()),
+            "dated_history_min_unix": _DATED_HISTORY_START,
             "deduplicate": False,
             "identity_source": {
                 "generation_id": previous.manifest["generation_id"],
@@ -184,6 +226,7 @@ def build_multi_user_dataset(
                         snapshot.directory / "manifest.json"
                     ),
                     "record_count": snapshot.manifest["record_count"],
+                    "undated_record_count": undated_counts[snapshot.user_id],
                     "coverage": snapshot.manifest["plan"],
                 }
                 for snapshot in snapshots
@@ -196,14 +239,14 @@ def build_multi_user_dataset(
             },
             "tables": {
                 name: {"sha256": storage._sha256(getattr(build_paths, name))}
-                for name in _TABLES
+                for name in _ALL_TABLES
             },
         }
         storage._atomic_json(directory / "manifest.json", manifest)
         storage._atomic_json(
             root / "current.json",
             {
-                "schema_version": 1,
+                "schema_version": 2,
                 "generation_id": generation_id,
                 "manifest_sha256": storage._sha256(directory / "manifest.json"),
             },
@@ -221,7 +264,8 @@ def main() -> None:
     args = parser.parse_args()
     dataset = build_multi_user_dataset(paths=DataPaths(args.data_dir))
     print(
-        f"Dataset ready: {dataset.manifest['record_count']:,} listens in {dataset.directory}"
+        f"Dataset ready: {dataset.manifest['record_count']:,} dated listens, "
+        f"{dataset.manifest['undated_record_count']:,} undated records in {dataset.directory}"
     )
 
 

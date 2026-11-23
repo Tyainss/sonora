@@ -73,6 +73,10 @@ class DataPaths:
         return self.curated_dir / "listening_events.parquet"
 
     @property
+    def undated_listening_events(self) -> Path:
+        return self.curated_dir / "undated_listening_events.parquet"
+
+    @property
     def artist_summary_embeddings(self) -> Path:
         return (
             self.data_dir / "processed" / "similarity" / "artist_summary_embeddings.parquet"
