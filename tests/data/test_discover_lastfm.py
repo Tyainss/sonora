@@ -7,6 +7,7 @@ from lastfm_export.models import LastFMUser, UserTopArtist
 
 from sonora.data import acquire_lastfm as storage
 from sonora.data.discover_lastfm import discover_users
+from sonora.data.locking import writer_lock
 from sonora.data.paths import DataPaths
 
 
@@ -291,10 +292,11 @@ def test_concurrent_discovery_does_not_remove_existing_lock(network):
     root = network.paths.raw_lastfm_dir
     root.mkdir(parents=True)
     lock = root / "discovery.lock"
-    lock.write_text("existing")
-    with pytest.raises(FileExistsError):
-        network.run()
-    assert lock.read_text() == "existing"
+    with writer_lock(lock):
+        before = lock.read_bytes()
+        with pytest.raises(FileExistsError):
+            network.run()
+        assert lock.read_bytes() == before
 
 
 @pytest.mark.parametrize(

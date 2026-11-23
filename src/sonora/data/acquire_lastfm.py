@@ -21,6 +21,7 @@ from lastfm_export.integrity import WindowReport, WindowResult
 from lastfm_export.pipelines import scrobble_windows as windows_module
 from lastfm_export.pipelines.scrobble_windows import iter_verified_scrobble_windows
 
+from sonora.data.locking import writer_lock
 from sonora.data.paths import DEFAULT_MULTI_USER_PATHS, DataPaths
 
 _SCHEMA_VERSION = 1
@@ -440,95 +441,90 @@ def acquire_user_history(
     directory = _user_directory(username, paths)
     directory.mkdir(parents=True, exist_ok=True)
     lock = directory / ".writer.lock"
-    # Only a successfully acquired guard may be removed by this process.
-    with lock.open("x", encoding="utf-8") as stream:
-        stream.write(str(os.getpid()))
-    state = None
-    announce = notify or (lambda _: None)
-    try:
-        current = _read_published(directory, username)
-        if current is not None and user_id is not None and current.user_id != user_id:
-            raise ValueError("Sonora user identity differs from the existing history")
-        if current is not None and current.is_full_history:
-            pending_path = directory / "pending.json"
-            if (
-                pending_path.exists()
-                and _read_json(pending_path).get("generation_id")
-                == current.manifest["generation_id"]
-            ):
-                try:
-                    pending_path.unlink()
-                except OSError:
-                    pass
-            announce(f"Reusing completed history for {username}")
-            return current
-        if current is not None and from_unix is not None:
-            plan = current.manifest["plan"]
-            if from_unix != plan["from_unix"] or (
-                cutoff is not None and int(cutoff.timestamp()) != plan["to_unix"]
-            ):
-                raise ValueError("A different range requires a separate data root")
-            return current
-        pending = directory / "pending.json"
-        if pending.exists():
-            state = _read_json(pending)
-            generation = _generation_directory(directory, state["generation_id"])
-            _validate_state(state, generation, username, completed=False)
-            plan = state["plan"]
-            if (
-                (cutoff is not None and int(cutoff.timestamp()) != plan["to_unix"])
-                or (from_unix is not None and from_unix != plan["from_unix"])
-                or (user_id is not None and state["user_id"] != user_id)
-                or page_size != plan["page_size"]
-            ):
-                raise ValueError(
-                    "Resume settings differ from the frozen acquisition plan"
-                )
-        else:
-            upper = int((cutoff or datetime.now(UTC)).timestamp())
-            lower = (
-                lastfm.get_user_history_start_unix() if from_unix is None else from_unix
-            )
-            if not 0 <= lower <= upper:
-                raise ValueError("Full-history lower bound must not exceed the cutoff")
-            generation_id = str(uuid4())
-            generation = _generation_directory(directory, generation_id)
-            (generation / "chunks").mkdir(parents=True)
-            state = {
-                "schema_version": _SCHEMA_VERSION,
-                "state": "collecting",
-                "generation_id": generation_id,
-                "username": username.strip(),
-                "user_id": user_id or (current.user_id if current else str(uuid4())),
-                "created_at": _now(),
-                "plan": {
-                    "policy": _POLICY,
-                    "page_size": page_size,
-                    "from_unix": lower,
-                    "to_unix": upper,
-                    "scope": "full" if from_unix is None else "range",
-                },
-                "windows": [],
-                "rejected_windows": [],
-            }
-            _atomic_json(pending, state)
-        return _collect_pending(directory, state, lastfm, announce)
-    except BaseException as exc:
-        # Diagnostic only: never rewrite pending/current state from a stale in-memory copy.
-        failure = {
-            "failed_at": _now(),
-            "error_type": type(exc).__name__,
-            "generation_id": state["generation_id"] if state else None,
-            "provider_code": getattr(exc, "provider_code", None),
-        }
+    with writer_lock(lock):
+        state = None
+        announce = notify or (lambda _: None)
         try:
-            _atomic_json(directory / "last_failure.json", failure)
-        except OSError:
-            pass
-        raise
-    finally:
-        lock.unlink()
-
+            current = _read_published(directory, username)
+            if current is not None and user_id is not None and current.user_id != user_id:
+                raise ValueError("Sonora user identity differs from the existing history")
+            if current is not None and current.is_full_history:
+                pending_path = directory / "pending.json"
+                if (
+                    pending_path.exists()
+                    and _read_json(pending_path).get("generation_id")
+                    == current.manifest["generation_id"]
+                ):
+                    try:
+                        pending_path.unlink()
+                    except OSError:
+                        pass
+                announce(f"Reusing completed history for {username}")
+                return current
+            if current is not None and from_unix is not None:
+                plan = current.manifest["plan"]
+                if from_unix != plan["from_unix"] or (
+                    cutoff is not None and int(cutoff.timestamp()) != plan["to_unix"]
+                ):
+                    raise ValueError("A different range requires a separate data root")
+                return current
+            pending = directory / "pending.json"
+            if pending.exists():
+                state = _read_json(pending)
+                generation = _generation_directory(directory, state["generation_id"])
+                _validate_state(state, generation, username, completed=False)
+                plan = state["plan"]
+                if (
+                    (cutoff is not None and int(cutoff.timestamp()) != plan["to_unix"])
+                    or (from_unix is not None and from_unix != plan["from_unix"])
+                    or (user_id is not None and state["user_id"] != user_id)
+                    or page_size != plan["page_size"]
+                ):
+                    raise ValueError(
+                        "Resume settings differ from the frozen acquisition plan"
+                    )
+            else:
+                upper = int((cutoff or datetime.now(UTC)).timestamp())
+                lower = (
+                    lastfm.get_user_history_start_unix() if from_unix is None else from_unix
+                )
+                if not 0 <= lower <= upper:
+                    raise ValueError("Full-history lower bound must not exceed the cutoff")
+                generation_id = str(uuid4())
+                generation = _generation_directory(directory, generation_id)
+                (generation / "chunks").mkdir(parents=True)
+                state = {
+                    "schema_version": _SCHEMA_VERSION,
+                    "state": "collecting",
+                    "generation_id": generation_id,
+                    "username": username.strip(),
+                    "user_id": user_id or (current.user_id if current else str(uuid4())),
+                    "created_at": _now(),
+                    "plan": {
+                        "policy": _POLICY,
+                        "page_size": page_size,
+                        "from_unix": lower,
+                        "to_unix": upper,
+                        "scope": "full" if from_unix is None else "range",
+                    },
+                    "windows": [],
+                    "rejected_windows": [],
+                }
+                _atomic_json(pending, state)
+            return _collect_pending(directory, state, lastfm, announce)
+        except BaseException as exc:
+            # Diagnostic only: never rewrite pending/current state from a stale in-memory copy.
+            failure = {
+                "failed_at": _now(),
+                "error_type": type(exc).__name__,
+                "generation_id": state["generation_id"] if state else None,
+                "provider_code": getattr(exc, "provider_code", None),
+            }
+            try:
+                _atomic_json(directory / "last_failure.json", failure)
+            except OSError:
+                pass
+            raise
 
 def main() -> None:
     parser = argparse.ArgumentParser(

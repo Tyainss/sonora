@@ -6,6 +6,7 @@ from lastfm_export.integrity import WindowReport, WindowResult
 from lastfm_export.models import Scrobble
 
 from sonora.data import acquire_lastfm as acquisition
+from sonora.data.locking import writer_lock
 from sonora.data.paths import DataPaths
 
 
@@ -302,12 +303,13 @@ def test_rejected_concurrent_writer_does_not_remove_existing_guard(history):
     directory = acquisition._user_directory("Listener", paths)
     directory.mkdir(parents=True)
     lock = directory / ".writer.lock"
-    lock.write_text("another writer")
-    client = FakeLastFM(records, lower)
-    with pytest.raises(FileExistsError):
-        _collect(history, client)
-    assert lock.read_text() == "another writer"
-    assert not client.calls
+    with writer_lock(lock):
+        before = lock.read_bytes()
+        client = FakeLastFM(records, lower)
+        with pytest.raises(FileExistsError):
+            _collect(history, client)
+        assert lock.read_bytes() == before
+        assert not client.calls
 
 
 def test_published_manifest_or_chunk_corruption_is_detected(history):

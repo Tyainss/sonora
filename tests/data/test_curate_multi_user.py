@@ -7,6 +7,7 @@ from lastfm_export.models import Scrobble
 
 from sonora.data import curate_multi_user as curation
 from sonora.data.acquire_lastfm import acquire_user_history
+from sonora.data.locking import writer_lock
 from sonora.data.paths import DataPaths
 
 
@@ -187,10 +188,11 @@ def test_existing_writer_guard_is_preserved(histories):
     root = histories.data_dir / "datasets"
     root.mkdir()
     lock = root / ".writer.lock"
-    lock.write_text("existing")
-    with pytest.raises(FileExistsError):
-        curation.build_multi_user_dataset(paths=histories)
-    assert lock.read_text() == "existing"
+    with writer_lock(lock):
+        before = lock.read_bytes()
+        with pytest.raises(FileExistsError):
+            curation.build_multi_user_dataset(paths=histories)
+        assert lock.read_bytes() == before
 
 
 def test_rebuild_uses_latest_synced_histories_without_changing_previous_dataset(

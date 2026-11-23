@@ -1,5 +1,4 @@
 import argparse
-import os
 import shutil
 from dataclasses import dataclass
 from importlib.metadata import version
@@ -17,6 +16,7 @@ from sonora.data.clean_listening_events import (
 from sonora.data.curate_artists import build_curated_artist_tables
 from sonora.data.curate_listening_events import build_curated_listening_events
 from sonora.data.curate_tracks import build_curated_track_tables
+from sonora.data.locking import writer_lock
 from sonora.data.paths import DEFAULT_MULTI_USER_PATHS, DataPaths
 
 _RAW_SCHEMA = {
@@ -133,9 +133,7 @@ def build_multi_user_dataset(
     root = paths.data_dir / "datasets"
     root.mkdir(parents=True, exist_ok=True)
     lock = root / ".writer.lock"
-    with lock.open("x", encoding="utf-8") as stream:
-        stream.write(str(os.getpid()))
-    try:
+    with writer_lock(lock):
         previous = read_multi_user_dataset(paths=paths)
         snapshots = list(storage.iter_completed_users(paths=paths))
         if not snapshots:
@@ -211,8 +209,6 @@ def build_multi_user_dataset(
             },
         )
         return MultiUserDataset(directory, manifest)
-    finally:
-        lock.unlink()
 
 
 def main() -> None:

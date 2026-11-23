@@ -6,6 +6,7 @@ from lastfm_export.integrity import WindowReport, WindowResult
 from lastfm_export.models import Scrobble
 
 from sonora.data import acquire_lastfm as storage
+from sonora.data.locking import writer_lock
 from sonora.data.paths import DataPaths
 from sonora.data.sync_lastfm import synchronize_user_history
 
@@ -223,10 +224,11 @@ def test_requires_completed_full_history(tmp_path):
 def test_concurrent_writer_keeps_lock(collected):
     paths, _, original = collected
     lock = storage._user_directory("Listener", paths) / ".writer.lock"
-    lock.write_text("existing writer")
-    with pytest.raises(FileExistsError):
-        sync(paths, original)
-    assert lock.read_text() == "existing writer"
+    with writer_lock(lock):
+        before = lock.read_bytes()
+        with pytest.raises(FileExistsError):
+            sync(paths, original)
+        assert lock.read_bytes() == before
 
 
 def test_repeated_sync_does_not_accumulate_records(collected):

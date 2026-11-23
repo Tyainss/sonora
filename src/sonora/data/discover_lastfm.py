@@ -12,6 +12,7 @@ from lastfm_export.clients.lastfm import LastFMClient
 
 from sonora.data import acquire_lastfm as storage
 from sonora.data.artist_identity import name_key
+from sonora.data.locking import writer_lock
 from sonora.data.paths import DEFAULT_MULTI_USER_PATHS, DataPaths
 
 
@@ -66,10 +67,8 @@ def discover_users(
     root.mkdir(parents=True, exist_ok=True)
     path = root / "discovery.json"
     lock = root / "discovery.lock"
-    with lock.open("x", encoding="utf-8") as stream:
-        stream.write(str(os.getpid()))
-    announce = notify or (lambda _: None)
-    try:
+    with writer_lock(lock):
+        announce = notify or (lambda _: None)
         if path.exists():
             state = storage._read_json(path)
             if state["schema_version"] != 1 or state["config"] != config:
@@ -252,9 +251,6 @@ def discover_users(
         )
         save()
         return state
-    finally:
-        lock.unlink()
-
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Discover and collect Last.fm users.")

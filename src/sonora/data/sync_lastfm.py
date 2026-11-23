@@ -11,6 +11,7 @@ from lastfm_export.clients.http import HttpClient
 from lastfm_export.clients.lastfm import LastFMClient
 
 from sonora.data import acquire_lastfm as storage
+from sonora.data.locking import writer_lock
 from sonora.data.paths import DEFAULT_MULTI_USER_PATHS, DataPaths
 
 
@@ -38,9 +39,7 @@ def synchronize_user_history(
     if not directory.exists():
         raise ValueError("Collect a full history before synchronizing")
     lock = directory / ".writer.lock"
-    with lock.open("x", encoding="utf-8") as stream:
-        stream.write(str(os.getpid()))
-    try:
+    with writer_lock(lock):
         current = storage._read_published(directory, lastfm.username)
         if current is None or not current.is_full_history:
             raise ValueError("Collect a full history before synchronizing")
@@ -120,9 +119,6 @@ def synchronize_user_history(
         return storage._collect_pending(
             directory, state, lastfm, notify or (lambda _: None)
         )
-    finally:
-        lock.unlink()
-
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Update collected Last.fm histories.")
