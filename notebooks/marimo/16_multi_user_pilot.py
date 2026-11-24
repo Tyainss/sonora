@@ -8,6 +8,7 @@ app = marimo.App(width="medium")
 def _():
     import altair as alt
     import marimo as mo
+    import polars as pl
 
     from sonora.data import acquire_lastfm as storage
     from sonora.data.curate_multi_user import (
@@ -26,7 +27,7 @@ def _():
     paths = DEFAULT_MULTI_USER_PATHS
     return (
         acquisition_progress, alt, analyze_dataset, build_multi_user_dataset,
-        discovery_summary, mo, paths, read_multi_user_dataset, rejection_counts,
+        discovery_summary, mo, paths, pl, read_multi_user_dataset, rejection_counts,
         storage, top_artist_overlaps,
     )
 
@@ -36,9 +37,7 @@ def _(mo):
     mo.md(r"""
     # Multi-user listening pilot
 
-    Are we collecting reliable histories, reaching varied listeners, and retaining enough shared listening to study artist relationships?
-
-    Progress uses the current campaign. Listening analysis uses a separate, fixed curated snapshot.
+    Can the collected listening histories support behavioral artist similarity?
     """)
     return
 
@@ -72,7 +71,6 @@ def _(campaign, discovery_summary, mo):
 
     {_summary['discovered']} discovered, {_summary['evaluated']} evaluated, {_summary['accepted']} accepted, {_summary['rejected']} rejected. Rejection share: **{_rate}**.
 
-    Accepted users count toward the target only after their full history is published.
     """)
     return
 
@@ -84,14 +82,26 @@ def _(mo, progress):
 
 
 @app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""
-    ## Selection and diversity
-
-    Failure timestamps are historical diagnostics, not proof that a user is currently failing. Rejected windows show where verification required another attempt or daily fallback.
-
-    Top-20 overlap uses cached all-time rankings and the discovery name-matching rule. It is separate from canonical artist overlap in the curated histories.
+def _(campaign, discovery_summary, mo, pl, progress):
+    _summary = discovery_summary(campaign)
+    _completed = progress.filter(pl.col("status") == "completed").height
+    _synced = progress.filter(pl.col("last_successful_sync_at").is_not_null()).height
+    _rejected = progress["rejected_windows"].sum()
+    _target = (
+        "The collection target was reached."
+        if _summary["status"] == "target_reached"
+        else "The collection target has not been reached."
+    )
+    mo.md(f"""
+    {_target} {_completed} histories are currently complete, with {_rejected:,} rejected windows recorded.
+    Successful synchronization is recorded for {_synced} users.
     """)
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md("## Selection and diversity")
     return
 
 
@@ -114,6 +124,20 @@ def _(alt, campaign, mo, top_artist_overlaps):
     return (overlaps,)
 
 
+@app.cell(hide_code=True)
+def _(mo, overlaps, pl):
+    _pairs = overlaps.height
+    if _pairs:
+        _low = overlaps.filter(pl.col("shared_top_artists") <= 1).height
+        _high = overlaps.filter(pl.col("shared_top_artists") >= 10).height
+        mo.md(f"""
+        {_low / _pairs:.1%} of user pairs share at most one top-20 artist, and {_high:,} of {_pairs:,} share ten or more.
+
+        {"Most users have substantially different favorite artists." if _low > _pairs / 2 else "Many user pairs share more than one favorite artist."} This does not establish diversity across musical communities.
+        """)
+    return
+
+
 @app.cell
 def _(build, build_multi_user_dataset, paths, read_multi_user_dataset):
     dataset = (
@@ -131,23 +155,21 @@ def _(analyze_dataset, dataset, mo):
     )
     analysis = analyze_dataset(dataset)
     _summary = analysis.summary
-    _shared = _summary["shared_artist_share"]
-    _share = f"{_shared:.1%}" if _shared is not None else "not available"
     mo.md(f"""
     ## Listening dataset
 
     Snapshot built **{dataset.manifest['created_at']}**, covering **{_summary['users']} users** ({_summary['active_users']} with listens).
 
-    **{_summary['listens']:,} listens**, **{_summary['artists']:,} artists**, and **{_summary['shared_artists']:,} artists with at least two listeners** ({_share}).
+    **{_summary['listens']:,} listens** and **{_summary['artists']:,} artists**.
 
-    There are **{_summary['repeated_clean_rows']:,} repeated clean event rows** and **{_summary['repeated_curated_rows']:,} repeated canonical event rows**. These occurrences are retained; repetition alone does not establish an extraction error.
+    There are **{_summary['repeated_clean_rows']:,} repeated clean event rows** and **{_summary['repeated_curated_rows']:,} repeated canonical event rows**. They represent {_summary['repeated_clean_rows'] / _summary['listens']:.3%} and {_summary['repeated_curated_rows'] / _summary['listens']:.3%} of listens, respectively. Repetition alone does not establish an extraction error.
     """)
     return (analysis,)
 
 
 @app.cell(hide_code=True)
 def _(dataset, mo):
-    if dataset is not None and "undated_record_count" in dataset.manifest:
+    if dataset is not None and dataset.manifest.get("undated_record_count", 0):
         _sources = dataset.manifest["sources"]
         _affected = [
             f"- **{source['username']}** — {source['undated_record_count']:,} records"
@@ -168,17 +190,25 @@ def _(dataset, mo):
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(r"""
-    ## Listening activity and artist coverage
-
-    Compare user activity before interpreting aggregate artist popularity. Artists heard by multiple users provide the overlap needed for behavioral similarity; variety alone is not enough.
-    """)
+    mo.md("## Listening activity and artist coverage")
     return
 
 
 @app.cell
 def _(analysis, mo):
     mo.ui.table(analysis.activity, selection=None)
+    return
+
+
+@app.cell(hide_code=True)
+def _(analysis, mo):
+    _activity = analysis.activity
+    _largest = analysis.summary["largest_user_listen_share"]
+    mo.md(f"""
+    The most active listener accounts for {_largest:.1%} of all listens.
+    Median listening history: {_activity['listens'].median():,.0f} listens.
+    User activity varies, so raw play counts would give more weight to heavier listeners.
+    """)
     return
 
 
@@ -201,12 +231,34 @@ def _(analysis, mo):
 
 
 @app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""
-    ## Metadata quality
+def _(analysis, mo, pl):
+    _artists = analysis.artists
+    _total = _artists.height
+    _shared_artists = _artists.filter(pl.col("listeners") >= 2)
+    _shared = _shared_artists.height
+    _five = _artists.filter(pl.col("listeners") >= 5).height
+    _ten = _artists.filter(pl.col("listeners") >= 10).height
+    _max = _artists["listeners"].max()
+    _median_share = _shared_artists["largest_listener_share"].median()
+    _concentration = (
+        f"Among artists with multiple listeners, the median largest listener share is {_median_share:.1%}."
+        if _median_share is not None else "No artists have multiple listeners."
+    )
+    mo.md(f"""
+    **{_shared:,} artists ({_shared / _total:.1%})** have at least two listeners;
+    {_five:,} have at least five and {_ten:,} have at least ten.
+    The most widely heard artists reach {_max} listeners.
 
-    Missing album names and MusicBrainz IDs are optional metadata gaps. Required event values should remain complete.
+    {1 - _shared / _total:.1%} of artists have only one listener. {_concentration}
+
+    Multiple listeners provide evidence for comparing artists, but the similarity of sparsely heard artists will be harder to establish.
     """)
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md("## Metadata quality")
     return
 
 
@@ -217,16 +269,18 @@ def _(analysis, mo):
 
 
 @app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""
-    ## Pilot review
-
-    - Did interruptions resume cleanly, and were all published histories verified?
-    - Do overlap and rejection patterns suggest that exploration stayed within one community?
-    - How many artists have multiple listeners, and how much does one user dominate their listens?
-    - Should we expand collection, change the sampling rules, or investigate data-quality issues first?
-
-    This pilot is a social-network sample, not a representative sample of Last.fm users. Review the evidence before choosing the next dataset size.
+def _(analysis, mo, pl):
+    _metadata = dict(analysis.metadata.select("column", "missing_share").iter_rows())
+    _required = ["user_id", "listened_at", "artist_name", "track_name", "source"]
+    _missing = analysis.metadata.filter(pl.col("column").is_in(_required))["missing"].sum()
+    _result = (
+        "No required listening-event values are missing."
+        if not _missing else f"There are {_missing:,} missing required values."
+    )
+    mo.md(f"""
+    {_result} Artist and track MusicBrainz IDs are missing in
+    {_metadata['artist_mbid']:.1%} and {_metadata['track_mbid']:.1%} of listens, respectively.
+    Artist and track names therefore remain important for identity resolution.
     """)
     return
 
