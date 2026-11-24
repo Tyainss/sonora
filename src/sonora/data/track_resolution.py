@@ -244,22 +244,10 @@ def _existing_alias_map(
         (row["artist_id"], row["track_name"])
         for row in song_keys.select("artist_id", "track_name").iter_rows(named=True)
     }
-    existing = {
-        (row["artist_id"], row["observed_track_name"])
-        for row in existing_aliases.select(
-            "artist_id", "observed_track_name"
-        ).iter_rows(named=True)
-    }
-    missing_from_events = sorted(existing - observed)
-    if missing_from_events:
-        raise ValueError(
-            "Existing track aliases are absent from the current listening history: "
-            f"{missing_from_events}"
-        )
-
     return {
         (row["artist_id"], row["observed_track_name"]): row["track_id"]
         for row in existing_aliases.iter_rows(named=True)
+        if (row["artist_id"], row["observed_track_name"]) in observed
     }
 
 

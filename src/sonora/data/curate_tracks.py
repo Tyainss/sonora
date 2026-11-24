@@ -44,6 +44,7 @@ def build_curated_track_tables(
         resolved_events,
         resolution,
         existing_tracks=existing_tracks,
+        existing_aliases=existing_aliases,
     )
     _validate_track_tables(tracks, track_aliases)
     _write_track_tables(paths, tracks=tracks, track_aliases=track_aliases)
@@ -59,6 +60,7 @@ def materialize_track_tables(
     resolution: TrackResolutionResult,
     *,
     existing_tracks: pl.DataFrame | None = None,
+    existing_aliases: pl.DataFrame | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Assign stable IDs to resolved track clusters and choose display names."""
     clusters = resolution.clusters
@@ -134,6 +136,22 @@ def materialize_track_tables(
         .select("track_id", "artist_id", "canonical_name")
         .sort("artist_id", "canonical_name", "track_id")
     )
+    if existing_aliases is not None:
+        track_aliases = pl.concat(
+            [
+                track_aliases,
+                existing_aliases.join(
+                    track_aliases, on=["artist_id", "observed_track_name"], how="anti"
+                ),
+            ]
+        ).sort("artist_id", "observed_track_name")
+    if existing_aliases is not None and existing_tracks is not None:
+        tracks = pl.concat(
+            [
+                tracks,
+                existing_tracks.join(tracks, on="track_id", how="anti"),
+            ]
+        ).sort("artist_id", "canonical_name", "track_id")
     return tracks, track_aliases
 
 

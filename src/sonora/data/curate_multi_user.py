@@ -18,7 +18,7 @@ from sonora.data.curate_artists import build_curated_artist_tables
 from sonora.data.curate_listening_events import build_curated_listening_events
 from sonora.data.curate_tracks import build_curated_track_tables
 from sonora.data.locking import writer_lock
-from sonora.data.paths import DEFAULT_MULTI_USER_PATHS, DataPaths
+from sonora.data.paths import DEFAULT_DATA_PATHS, DEFAULT_MULTI_USER_PATHS, DataPaths
 
 _RAW_SCHEMA = {
     "artist_name": pl.String,
@@ -162,14 +162,54 @@ def _build_clean_events(
     return count, undated_counts
 
 
+def _canonical_identity_source(paths: DataPaths | None) -> dict | None:
+    if paths is None:
+        return None
+    return {
+        name: storage._sha256(getattr(paths, name)) for name in _IDENTITY_TABLES
+    }
+
+
+def _extend_identity_tables(
+    previous: DataPaths, canonical: DataPaths, destination: DataPaths
+) -> None:
+    """Combine compatible identity mappings without replacing established IDs."""
+    keys = {
+        "curated_artists": ["artist_id"],
+        "curated_artist_aliases": ["observed_artist_name"],
+        "curated_tracks": ["track_id"],
+        "curated_track_aliases": ["artist_id", "observed_track_name"],
+    }
+    for name, key in keys.items():
+        current = pl.read_parquet(getattr(canonical, name))
+        existing = pl.read_parquet(getattr(previous, name))
+        combined = pl.concat([current, existing])
+        mappings = (
+            combined.drop("canonical_name")
+            if "canonical_name" in combined.columns
+            else combined
+        )
+        if mappings.unique().select(pl.struct(key).is_duplicated().any()).item():
+            raise ValueError(
+                f"Conflicting canonical identities in {name}; resolve the conflict "
+                "or explicitly rebuild with rebase_identities=True"
+            )
+        combined.unique(subset=key, keep="first", maintain_order=True).write_parquet(
+            getattr(destination, name)
+        )
+
+
 def build_multi_user_dataset(
     *,
     paths: DataPaths = DEFAULT_MULTI_USER_PATHS,
+    identity_paths: DataPaths | None = DEFAULT_DATA_PATHS,
+    rebase_identities: bool = False,
 ) -> MultiUserDataset:
     """Curate pinned full histories together and atomically publish all tables.
 
     Duplicate listens are preserved. Existing curation rules are reused, with
-    canonical IDs carried forward from the previous multi-user dataset.
+    canonical IDs seeded from the shared identity tables and carried forward
+    from compatible multi-user snapshots.
     """
     root = paths.data_dir / "datasets"
     root.mkdir(parents=True, exist_ok=True)
@@ -181,15 +221,42 @@ def build_multi_user_dataset(
             raise ValueError("No completed full histories are available")
         if len({snapshot.user_id for snapshot in snapshots}) != len(snapshots):
             raise ValueError("Collected users must have distinct Sonora user IDs")
+        canonical_source = _canonical_identity_source(identity_paths)
+        previous_source = (
+            previous.manifest.get("canonical_identity_source") if previous else None
+        )
+        if (
+            previous_source is not None
+            and canonical_source is None
+            and not rebase_identities
+        ):
+            raise ValueError(
+                "Cannot remove the canonical identity source without rebasing"
+            )
+        use_previous = (
+            previous is not None
+            and not rebase_identities
+            and (previous_source is not None or canonical_source is None)
+        )
+        seed_paths = previous.paths if use_previous else identity_paths
         generation_id = str(uuid4())
         directory = storage._generation_directory(root, generation_id)
         build_paths = DataPaths(directory)
         record_count, undated_counts = _build_clean_events(snapshots, build_paths)
-        if previous is not None:
+        if use_previous and canonical_source != previous_source:
+            assert identity_paths is not None
+            _extend_identity_tables(previous.paths, identity_paths, build_paths)
+        elif seed_paths is not None:
             for name in _IDENTITY_TABLES:
                 shutil.copyfile(
-                    getattr(previous.paths, name), getattr(build_paths, name)
+                    getattr(seed_paths, name), getattr(build_paths, name)
                 )
+        if _canonical_identity_source(identity_paths) != canonical_source:
+            raise ValueError("Canonical identity source changed during build")
+        if not use_previous and _canonical_identity_source(
+            build_paths if seed_paths is not None else None
+        ) != canonical_source:
+            raise ValueError("Canonical identity source changed during build")
         build_curated_artist_tables(paths=build_paths, keep_unmatchable_names=True)
         build_curated_track_tables(paths=build_paths)
         build_curated_listening_events(paths=build_paths)
@@ -209,13 +276,14 @@ def build_multi_user_dataset(
             "undated_record_count": sum(undated_counts.values()),
             "dated_history_min_unix": _DATED_HISTORY_START,
             "deduplicate": False,
+            "canonical_identity_source": canonical_source,
             "identity_source": {
                 "generation_id": previous.manifest["generation_id"],
                 "manifest_sha256": storage._sha256(
                     previous.directory / "manifest.json"
                 ),
             }
-            if previous is not None
+            if use_previous
             else None,
             "sources": [
                 {
@@ -261,8 +329,16 @@ def main() -> None:
     parser.add_argument(
         "--data-dir", type=Path, default=DEFAULT_MULTI_USER_PATHS.data_dir
     )
+    parser.add_argument(
+        "--identity-data-dir", type=Path, default=DEFAULT_DATA_PATHS.data_dir
+    )
+    parser.add_argument("--rebase-identities", action="store_true")
     args = parser.parse_args()
-    dataset = build_multi_user_dataset(paths=DataPaths(args.data_dir))
+    dataset = build_multi_user_dataset(
+        paths=DataPaths(args.data_dir),
+        identity_paths=DataPaths(args.identity_data_dir),
+        rebase_identities=args.rebase_identities,
+    )
     print(
         f"Dataset ready: {dataset.manifest['record_count']:,} dated listens, "
         f"{dataset.manifest['undated_record_count']:,} undated records in {dataset.directory}"

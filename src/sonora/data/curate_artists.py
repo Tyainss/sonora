@@ -60,6 +60,7 @@ def build_curated_artist_tables(
         events,
         resolution,
         existing_artists=existing_artists,
+        existing_aliases=existing_aliases,
     )
     _validate_artist_tables(artists, artist_aliases)
     _write_artist_tables(paths, artists=artists, artist_aliases=artist_aliases)
@@ -76,6 +77,7 @@ def materialize_artist_tables(
     resolution: ArtistResolutionResult,
     *,
     existing_artists: pl.DataFrame | None = None,
+    existing_aliases: pl.DataFrame | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Assign stable IDs to resolved clusters and choose canonical artist names."""
     cluster_rows = resolution.clusters
@@ -136,6 +138,22 @@ def materialize_artist_tables(
         .select("artist_id", "canonical_name")
         .sort("canonical_name", "artist_id")
     )
+    if existing_aliases is not None:
+        artist_aliases = pl.concat(
+            [
+                artist_aliases,
+                existing_aliases.join(
+                    artist_aliases, on=["observed_artist_name"], how="anti"
+                ),
+            ]
+        ).sort("observed_artist_name")
+    if existing_aliases is not None and existing_artists is not None:
+        artists = pl.concat(
+            [
+                artists,
+                existing_artists.join(artists, on="artist_id", how="anti"),
+            ]
+        ).sort("canonical_name", "artist_id")
     return artists, artist_aliases
 
 

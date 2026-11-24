@@ -455,17 +455,13 @@ def _existing_alias_map(
     if duplicate_names:
         raise ValueError("Existing artist aliases must map each name once")
 
-    existing_names = set(existing_aliases.get_column("observed_artist_name").to_list())
-    missing_from_events = sorted(existing_names - observed_names)
-    if missing_from_events:
-        raise ValueError(
-            "Existing artist aliases are absent from the current listening history: "
-            f"{missing_from_events}"
-        )
-
-    return dict(
-        existing_aliases.select("observed_artist_name", "artist_id").iter_rows()
-    )
+    return {
+        name: artist_id
+        for name, artist_id in existing_aliases.select(
+            "observed_artist_name", "artist_id"
+        ).iter_rows()
+        if name in observed_names
+    }
 
 
 @dataclass(frozen=True, slots=True)
