@@ -1,6 +1,6 @@
 outs:
-- md5: 84a98377cddcf679f072220fd74981d6.dir
-  size: 280972477
+- md5: 8dd72175f098f5397a7002b59a15bec0.dir
+  size: 281321543
   nfiles: 8
   hash: md5
   path: pilot_snapshot
