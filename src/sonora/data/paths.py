@@ -79,7 +79,10 @@ class DataPaths:
     @property
     def artist_summary_embeddings(self) -> Path:
         return (
-            self.data_dir / "processed" / "similarity" / "artist_summary_embeddings.parquet"
+            self.data_dir
+            / "processed"
+            / "similarity"
+            / "artist_summary_embeddings.parquet"
         )
 
     @property
@@ -88,7 +91,9 @@ class DataPaths:
 
     @property
     def artist_tag_embeddings(self) -> Path:
-        return self.data_dir / "processed" / "similarity" / "artist_tag_embeddings.parquet"
+        return (
+            self.data_dir / "processed" / "similarity" / "artist_tag_embeddings.parquet"
+        )
 
     @property
     def artist_tag_embeddings_metadata(self) -> Path:
@@ -104,12 +109,17 @@ class DataPaths:
 
     @property
     def artist_similarity_reference_metadata(self) -> Path:
-        return self.data_dir / "evaluation" / "artist_similarity_reference_metadata.json"
+        return (
+            self.data_dir / "evaluation" / "artist_similarity_reference_metadata.json"
+        )
 
     @property
     def artist_similarity_evaluation(self) -> Path:
         return (
-            self.data_dir / "processed" / "similarity" / "artist_similarity_evaluation.json"
+            self.data_dir
+            / "processed"
+            / "similarity"
+            / "artist_similarity_evaluation.json"
         )
 
     @property

@@ -165,9 +165,7 @@ def _build_clean_events(
 def _canonical_identity_source(paths: DataPaths | None) -> dict | None:
     if paths is None:
         return None
-    return {
-        name: storage._sha256(getattr(paths, name)) for name in _IDENTITY_TABLES
-    }
+    return {name: storage._sha256(getattr(paths, name)) for name in _IDENTITY_TABLES}
 
 
 def _extend_identity_tables(
@@ -248,14 +246,16 @@ def build_multi_user_dataset(
             _extend_identity_tables(previous.paths, identity_paths, build_paths)
         elif seed_paths is not None:
             for name in _IDENTITY_TABLES:
-                shutil.copyfile(
-                    getattr(seed_paths, name), getattr(build_paths, name)
-                )
+                shutil.copyfile(getattr(seed_paths, name), getattr(build_paths, name))
         if _canonical_identity_source(identity_paths) != canonical_source:
             raise ValueError("Canonical identity source changed during build")
-        if not use_previous and _canonical_identity_source(
-            build_paths if seed_paths is not None else None
-        ) != canonical_source:
+        if (
+            not use_previous
+            and _canonical_identity_source(
+                build_paths if seed_paths is not None else None
+            )
+            != canonical_source
+        ):
             raise ValueError("Canonical identity source changed during build")
         build_curated_artist_tables(paths=build_paths, keep_unmatchable_names=True)
         build_curated_track_tables(paths=build_paths)

@@ -35,9 +35,7 @@ def _choose_artists(rows: list[dict], per_group: int = 6) -> list[dict]:
     selected = []
     used_names = set()
     for group in _GROUPS:
-        candidates = [
-            row for row in rows if _listening_group(row["plays"]) == group
-        ]
+        candidates = [row for row in rows if _listening_group(row["plays"]) == group]
         candidates.sort(
             key=lambda row: (
                 row["canonical_name"] not in _FAMILIAR_ARTISTS,
@@ -71,10 +69,7 @@ def _load_sample(artists_path: Path, events_path: Path) -> list[dict]:
 
     artists = pl.read_parquet(artists_path).select("artist_id", "canonical_name")
     plays = (
-        pl.scan_parquet(events_path)
-        .group_by("artist_id")
-        .len(name="plays")
-        .collect()
+        pl.scan_parquet(events_path).group_by("artist_id").len(name="plays").collect()
     )
     catalogue = artists.join(plays, on="artist_id", how="left").with_columns(
         pl.col("plays").fill_null(0)
@@ -250,8 +245,7 @@ def main() -> None:
     user_agent = os.environ.get("WIKIMEDIA_USER_AGENT")
     if not api_key or not user_agent:
         parser.error(
-            "Set LASTFM_API_KEY and WIKIMEDIA_USER_AGENT "
-            "in your environment or .env"
+            "Set LASTFM_API_KEY and WIKIMEDIA_USER_AGENT in your environment or .env"
         )
     collect(
         out=args.out,

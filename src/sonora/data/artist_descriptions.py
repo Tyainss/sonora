@@ -33,7 +33,11 @@ _OUTPUT_SCHEMA = {
     "source_url": pl.String,
 }
 _COMPLETED = {
-    "success", "empty", "not_found", "identity_mismatch", "identity_unverified"
+    "success",
+    "empty",
+    "not_found",
+    "identity_mismatch",
+    "identity_unverified",
 }
 _STATUS_PRIORITY = {"success": 3, "empty": 2, "not_found": 1}
 
@@ -75,7 +79,9 @@ def _read_mapping(path: Path) -> tuple[list[dict], bool]:
     return mapping, refresh
 
 
-def _extract_description(raw: dict) -> tuple[str | None, str | None, str | None, str | None]:
+def _extract_description(
+    raw: dict,
+) -> tuple[str | None, str | None, str | None, str | None]:
     if not isinstance(raw, dict) or not isinstance(raw.get("artist"), dict):
         raise ValueError("Invalid Last.fm artist info response")
     artist = raw["artist"]
@@ -136,7 +142,9 @@ def _load_collections(paths: DataPaths) -> tuple[list[_Record], list[Path]]:
             status = result.status
             reported = summary = content = url = None
             if status in {"success", "empty"}:
-                reported, summary, content, url = _extract_description(result.raw_response)
+                reported, summary, content, url = _extract_description(
+                    result.raw_response
+                )
                 if reported is None:
                     status = "identity_unverified"
                 elif name_key(reported) != name_key(name):
@@ -163,7 +171,9 @@ def _load_collections(paths: DataPaths) -> tuple[list[_Record], list[Path]]:
         path.name.removesuffix(".artists.json") for path in base.glob("*.artists.json")
     }
     if collection_names - mapping_names:
-        raise ValueError("Artist description collection is missing its artist-ID mapping")
+        raise ValueError(
+            "Artist description collection is missing its artist-ID mapping"
+        )
     return records, unfinished
 
 
@@ -264,9 +274,7 @@ def collect_artist_descriptions(
     if lastfm is None:
         lastfm = _lastfm_client()
 
-    batch_name = (
-        datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + f"-{uuid4().hex[:8]}"
-    )
+    batch_name = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + f"-{uuid4().hex[:8]}"
     directory = paths.raw_lastfm_artist_descriptions_dir / batch_name
     _write_mapping(
         directory.with_name(f"{batch_name}.artists.json"), pending, refresh=refresh
@@ -283,13 +291,13 @@ def collect_artist_descriptions(
     return len(pending)
 
 
-def build_curated_artist_descriptions(
-    *, paths: DataPaths = DEFAULT_DATA_PATHS
-) -> Path:
+def build_curated_artist_descriptions(*, paths: DataPaths = DEFAULT_DATA_PATHS) -> Path:
     artists = artist_catalogue(paths)
     records, unfinished = _load_collections(paths)
     if unfinished:
-        raise RuntimeError("Finish or resume artist description collections before curating")
+        raise RuntimeError(
+            "Finish or resume artist description collections before curating"
+        )
     latest = _latest_by_artist(records, artists)
     ambiguous = ambiguous_artist_ids(artists)
     rows = []
@@ -302,8 +310,11 @@ def build_curated_artist_descriptions(
                 "queried_name": record.queried_name if record else None,
                 "reported_name": record.reported_name if record else None,
                 "status": (
-                    "ambiguous_name" if artist_id in ambiguous
-                    else record.status if record else "missing"
+                    "ambiguous_name"
+                    if artist_id in ambiguous
+                    else record.status
+                    if record
+                    else "missing"
                 ),
                 "collected_at": record.collected_at if record else None,
                 "collection_id": record.collection_id if record else None,

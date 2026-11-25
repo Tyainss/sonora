@@ -346,8 +346,9 @@ def test_existing_pilot_adopts_single_user_ids_and_preserves_them(tmp_path):
         expected = pl.read_parquet(getattr(rebuilt.paths, name))
         actual = pl.read_parquet(getattr(latest.paths, name))
         assert expected.join(actual, on=expected.columns).height == expected.height
-    assert latest.manifest["identity_source"]["generation_id"] == (
-        rebuilt.manifest["generation_id"]
+    assert (
+        latest.manifest["identity_source"]["generation_id"]
+        == (rebuilt.manifest["generation_id"])
     )
     assert latest.manifest["record_count"] == 3
 
@@ -357,7 +358,9 @@ def test_removed_artist_and_track_aliases_are_retained_and_reused(tmp_path):
 
     paths = DataPaths(tmp_path)
     collect(
-        paths, "first", [record(), record("Other Artist"), record("Artist", "Other Song")]
+        paths,
+        "first",
+        [record(), record("Other Artist"), record("Artist", "Other Song")],
     )
     collect(paths, "second", [record()])
     first = curation.build_multi_user_dataset(paths=paths, identity_paths=None)
@@ -387,7 +390,9 @@ def test_changed_compatible_identity_source_preserves_pilot_ids(tmp_path):
     identity_paths = DataPaths(tmp_path / "single_user")
     collect(paths, "first", [record(), record("Pilot Artist")])
     _single_user_identities(identity_paths)
-    first = curation.build_multi_user_dataset(paths=paths, identity_paths=identity_paths)
+    first = curation.build_multi_user_dataset(
+        paths=paths, identity_paths=identity_paths
+    )
     clean = pl.read_parquet(identity_paths.listening_events_clean)
     new = clean.head(1).with_columns(
         pl.lit("New Canonical Artist").alias("artist_name"),
@@ -396,13 +401,18 @@ def test_changed_compatible_identity_source_preserves_pilot_ids(tmp_path):
     pl.concat([clean, new]).write_parquet(identity_paths.listening_events_clean)
     build_curated_artist_tables(paths=identity_paths)
     build_curated_track_tables(paths=identity_paths)
-    second = curation.build_multi_user_dataset(paths=paths, identity_paths=identity_paths)
+    second = curation.build_multi_user_dataset(
+        paths=paths, identity_paths=identity_paths
+    )
     for name in curation._IDENTITY_TABLES:
         actual = pl.read_parquet(getattr(second.paths, name))
         for source in (first.paths, identity_paths):
             expected = pl.read_parquet(getattr(source, name))
             assert expected.join(actual, on=expected.columns).height == expected.height
-    assert second.manifest["identity_source"]["generation_id"] == first.manifest["generation_id"]
+    assert (
+        second.manifest["identity_source"]["generation_id"]
+        == first.manifest["generation_id"]
+    )
 
 
 def test_conflicting_identity_source_requires_explicit_rebase(tmp_path):
@@ -410,7 +420,9 @@ def test_conflicting_identity_source_requires_explicit_rebase(tmp_path):
     identity_paths = DataPaths(tmp_path / "single_user")
     collect(paths, "first", [record()])
     _single_user_identities(identity_paths)
-    first = curation.build_multi_user_dataset(paths=paths, identity_paths=identity_paths)
+    first = curation.build_multi_user_dataset(
+        paths=paths, identity_paths=identity_paths
+    )
     for name in curation._IDENTITY_TABLES:
         getattr(identity_paths, name).unlink()
     _single_user_identities(identity_paths)
@@ -420,8 +432,14 @@ def test_conflicting_identity_source_requires_explicit_rebase(tmp_path):
     second = curation.build_multi_user_dataset(
         paths=paths, identity_paths=identity_paths, rebase_identities=True
     )
-    assert second.manifest["canonical_identity_source"] != first.manifest["canonical_identity_source"]
-    assert pl.read_parquet(second.paths.curated_listening_events)["artist_id"].item() == (
+    assert (
+        second.manifest["canonical_identity_source"]
+        != first.manifest["canonical_identity_source"]
+    )
+    assert pl.read_parquet(second.paths.curated_listening_events)[
+        "artist_id"
+    ].item() == (
         pl.read_parquet(identity_paths.curated_artist_aliases)
-        .filter(pl.col("observed_artist_name") == "Artist")["artist_id"].item()
+        .filter(pl.col("observed_artist_name") == "Artist")["artist_id"]
+        .item()
     )

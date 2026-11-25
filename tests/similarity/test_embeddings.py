@@ -97,17 +97,21 @@ def test_only_changed_and_new_summaries_are_encoded(setup):
     paths, model = setup
     _write_descriptions(
         paths,
-        [("a", "Alpha", "success", "Indie folk"),
-         ("b", "Beta", "success", "Electronic")],
+        [
+            ("a", "Alpha", "success", "Indie folk"),
+            ("b", "Beta", "success", "Electronic"),
+        ],
     )
     embeddings.build_artist_summary_embeddings(paths=paths)
     model.calls.clear()
 
     _write_descriptions(
         paths,
-        [("a", "Alpha", "success", "Indie folk"),
-         ("b", "Beta", "success", "Electronic jazz"),
-         ("c", "Gamma", "success", "Ambient")],
+        [
+            ("a", "Alpha", "success", "Indie folk"),
+            ("b", "Beta", "success", "Electronic jazz"),
+            ("c", "Gamma", "success", "Ambient"),
+        ],
     )
     embeddings.build_artist_summary_embeddings(paths=paths)
     assert model.calls == [["Electronic jazz", "Ambient"]]
@@ -116,10 +120,9 @@ def test_only_changed_and_new_summaries_are_encoded(setup):
     _write_descriptions(paths, [("a", "Alpha", "success", "Indie folk")])
     embeddings.build_artist_summary_embeddings(paths=paths)
     assert not model.calls
-    assert (
-        pl.read_parquet(paths.artist_summary_embeddings)["artist_id"].to_list()
-        == ["a"]
-    )
+    assert pl.read_parquet(paths.artist_summary_embeddings)["artist_id"].to_list() == [
+        "a"
+    ]
 
 
 def test_interrupted_run_resumes_from_checkpoint(setup):
@@ -163,8 +166,7 @@ def test_failed_encoding_preserves_previous_output(setup, monkeypatch):
     original = paths.artist_summary_embeddings.read_bytes()
     _write_descriptions(
         paths,
-        [("a", "Alpha", "success", "Jazz"),
-         ("b", "Beta", "success", "New artist")],
+        [("a", "Alpha", "success", "Jazz"), ("b", "Beta", "success", "New artist")],
     )
     model.fail_after = 0
     with pytest.raises(RuntimeError, match="Encoding stopped"):
@@ -174,8 +176,10 @@ def test_failed_encoding_preserves_previous_output(setup, monkeypatch):
 
 def test_invalid_and_duplicate_descriptions(setup):
     paths, _ = setup
-    _write_descriptions(paths, [("a", "Alpha", "success", "music"),
-                                ("a", "Alpha", "success", "more music")])
+    _write_descriptions(
+        paths,
+        [("a", "Alpha", "success", "music"), ("a", "Alpha", "success", "more music")],
+    )
     with pytest.raises(ValueError, match="duplicate"):
         embeddings.build_artist_summary_embeddings(paths=paths)
     _write_descriptions(paths, [("a", "Alpha", "empty", None)])
@@ -187,9 +191,11 @@ def test_similarity_search_uses_shared_candidates(setup):
     paths, _ = setup
     _write_descriptions(
         paths,
-        [("a", "Alpha", "success", "jazz"),
-         ("b", "Beta", "success", "folk"),
-         ("c", "Gamma", "success", "rock")],
+        [
+            ("a", "Alpha", "success", "jazz"),
+            ("b", "Beta", "success", "folk"),
+            ("c", "Gamma", "success", "rock"),
+        ],
     )
     embeddings.build_artist_summary_embeddings(paths=paths)
     frame = pl.read_parquet(paths.artist_summary_embeddings)
@@ -215,9 +221,7 @@ def _write_tags(paths, rows):
             "artist_id": pl.String,
             "canonical_name": pl.String,
             "status": pl.String,
-            "tags": pl.List(
-                pl.Struct({"name": pl.String, "weight": pl.Int64})
-            ),
+            "tags": pl.List(pl.Struct({"name": pl.String, "weight": pl.Int64})),
         },
         orient="row",
     ).write_parquet(paths.curated_artist_tags)
@@ -228,16 +232,26 @@ def test_tag_embeddings_use_clean_names_without_weights(setup):
     _write_tags(
         paths,
         [
-            ("b", "Beta", "success", [
-                {"name": "hip-hop", "weight": 100},
-                {"name": "Hip Hop", "weight": 20},
-                {"name": "Jazz", "weight": 10},
-            ]),
-            ("a", "Alpha", "success", [
-                {"name": "Jazz", "weight": 100},
-                {"name": "HIP HOP", "weight": 15},
-                {"name": "spotify", "weight": 50},
-            ]),
+            (
+                "b",
+                "Beta",
+                "success",
+                [
+                    {"name": "hip-hop", "weight": 100},
+                    {"name": "Hip Hop", "weight": 20},
+                    {"name": "Jazz", "weight": 10},
+                ],
+            ),
+            (
+                "a",
+                "Alpha",
+                "success",
+                [
+                    {"name": "Jazz", "weight": 100},
+                    {"name": "HIP HOP", "weight": 15},
+                    {"name": "spotify", "weight": 50},
+                ],
+            ),
             ("c", "Gamma", "empty", []),
             ("d", "Delta", "success", [{"name": "spotify", "weight": 30}]),
         ],
@@ -260,18 +274,24 @@ def test_tag_embeddings_use_clean_names_without_weights(setup):
 
 def test_tag_embeddings_incremental_updates_and_recovery(setup):
     paths, model = setup
-    _write_tags(paths, [
-        ("a", "Alpha", "success", [{"name": "Jazz", "weight": 100}]),
-        ("b", "Beta", "success", [{"name": "Folk", "weight": 20}]),
-    ])
+    _write_tags(
+        paths,
+        [
+            ("a", "Alpha", "success", [{"name": "Jazz", "weight": 100}]),
+            ("b", "Beta", "success", [{"name": "Folk", "weight": 20}]),
+        ],
+    )
     embeddings.build_artist_tag_embeddings(paths=paths)
     model.calls.clear()
-    _write_tags(paths, [
-        ("a", "Alpha Renamed", "success", [{"name": "JAZZ", "weight": 10}]),
-        ("b", "Beta", "success", [{"name": "Folk rock", "weight": 20}]),
-        ("c", "Gamma", "success", [{"name": "Ambient", "weight": 10}]),
-        ("d", "Delta", "success", [{"name": "Indie pop", "weight": 10}]),
-    ])
+    _write_tags(
+        paths,
+        [
+            ("a", "Alpha Renamed", "success", [{"name": "JAZZ", "weight": 10}]),
+            ("b", "Beta", "success", [{"name": "Folk rock", "weight": 20}]),
+            ("c", "Gamma", "success", [{"name": "Ambient", "weight": 10}]),
+            ("d", "Delta", "success", [{"name": "Indie pop", "weight": 10}]),
+        ],
+    )
     model.fail_after = 1
     with pytest.raises(RuntimeError, match="Encoding stopped"):
         embeddings.build_artist_tag_embeddings(paths=paths)
@@ -286,17 +306,22 @@ def test_tag_embeddings_incremental_updates_and_recovery(setup):
 
 def test_tag_embedding_similarity_and_invalid_inputs(setup):
     paths, _ = setup
-    _write_tags(paths, [
-        ("a", "Alpha", "success", [{"name": "Jazz", "weight": 100}]),
-        ("b", "Beta", "success", [{"name": "Folk", "weight": 50}]),
-        ("c", "Gamma", "success", [{"name": "Rock", "weight": 50}]),
-    ])
+    _write_tags(
+        paths,
+        [
+            ("a", "Alpha", "success", [{"name": "Jazz", "weight": 100}]),
+            ("b", "Beta", "success", [{"name": "Folk", "weight": 50}]),
+            ("c", "Gamma", "success", [{"name": "Rock", "weight": 50}]),
+        ],
+    )
     embeddings.build_artist_tag_embeddings(paths=paths)
     frame = pl.read_parquet(paths.artist_tag_embeddings)
-    names = pl.DataFrame({
-        "artist_id": ["a", "b", "c"],
-        "canonical_name": ["Alpha", "Beta", "Gamma"],
-    })
+    names = pl.DataFrame(
+        {
+            "artist_id": ["a", "b", "c"],
+            "canonical_name": ["Alpha", "Beta", "Gamma"],
+        }
+    )
     result = embeddings.find_similar_tag_artists(
         frame, names, "a", candidate_ids={"a", "c"}
     )
@@ -314,14 +339,12 @@ def test_tag_embedding_similarity_and_invalid_inputs(setup):
 
 def test_tag_embeddings_reject_bad_input(setup):
     paths, _ = setup
-    _write_tags(paths, [("a", "Alpha", "success", [
-        {"name": "Rock", "weight": -1}
-    ])])
+    _write_tags(paths, [("a", "Alpha", "success", [{"name": "Rock", "weight": -1}])])
     with pytest.raises(ValueError, match="non-negative"):
         embeddings.build_artist_tag_embeddings(paths=paths)
-    _write_tags(paths, [("a", "Alpha", "success", [
-        {"name": "spotify", "weight": 100}
-    ])])
+    _write_tags(
+        paths, [("a", "Alpha", "success", [{"name": "spotify", "weight": 100}])]
+    )
     with pytest.raises(ValueError, match="No artists"):
         embeddings.build_artist_tag_embeddings(paths=paths)
 
@@ -340,39 +363,55 @@ def test_tag_importance_text_representations():
         "math rock, noise rock, post punk, punk rock, shoegaze"
     )
     assert embeddings.format_artist_tag_text(tags, variant="threshold_50") == (
-        "Main tags: post punk, punk rock, noise rock. "
-        "Other tags: shoegaze, math rock"
+        "Main tags: post punk, punk rock, noise rock. Other tags: shoegaze, math rock"
     )
     assert embeddings.format_artist_tag_text(tags, variant="threshold_30") == (
-        "Main tags: post punk, punk rock, noise rock, shoegaze. "
-        "Other tags: math rock"
+        "Main tags: post punk, punk rock, noise rock, shoegaze. Other tags: math rock"
     )
     assert embeddings.format_artist_tag_text(tags, variant="top_3") == (
-        "Main tags: post punk, punk rock, noise rock. "
-        "Other tags: shoegaze, math rock"
+        "Main tags: post punk, punk rock, noise rock. Other tags: shoegaze, math rock"
     )
-    assert embeddings.format_artist_tag_text(
-        [{"name": "folk", "weight": 12}], variant="threshold_50"
-    ) == "Other tags: folk"
-    assert embeddings.format_artist_tag_text(
-        [{"name": "folk", "weight": 50}], variant="threshold_50"
-    ) == "Main tags: folk"
+    assert (
+        embeddings.format_artist_tag_text(
+            [{"name": "folk", "weight": 12}], variant="threshold_50"
+        )
+        == "Other tags: folk"
+    )
+    assert (
+        embeddings.format_artist_tag_text(
+            [{"name": "folk", "weight": 50}], variant="threshold_50"
+        )
+        == "Main tags: folk"
+    )
     with pytest.raises(ValueError, match="Unknown tag variant"):
         embeddings.format_artist_tag_text(tags, variant="unknown")
 
 
 def test_tag_embedding_variants_are_saved_and_cached_separately(setup):
     paths, model = setup
-    _write_tags(paths, [
-        ("a", "Alpha", "success", [
-            {"name": "Jazz", "weight": 100},
-            {"name": "Funk", "weight": 35},
-        ]),
-        ("b", "Beta", "success", [
-            {"name": "Rock", "weight": 95},
-            {"name": "Punk", "weight": 60},
-        ]),
-    ])
+    _write_tags(
+        paths,
+        [
+            (
+                "a",
+                "Alpha",
+                "success",
+                [
+                    {"name": "Jazz", "weight": 100},
+                    {"name": "Funk", "weight": 35},
+                ],
+            ),
+            (
+                "b",
+                "Beta",
+                "success",
+                [
+                    {"name": "Rock", "weight": 95},
+                    {"name": "Punk", "weight": 60},
+                ],
+            ),
+        ],
+    )
     baseline = embeddings.build_artist_tag_embeddings(paths=paths)
     original = baseline.read_bytes()
     for variant in ("threshold_50", "threshold_30", "top_3"):

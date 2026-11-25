@@ -26,9 +26,18 @@ def _():
 
     paths = DEFAULT_MULTI_USER_PATHS
     return (
-        acquisition_progress, alt, analyze_dataset, build_multi_user_dataset,
-        discovery_summary, mo, paths, pl, read_multi_user_dataset, rejection_counts,
-        storage, top_artist_overlaps,
+        acquisition_progress,
+        alt,
+        analyze_dataset,
+        build_multi_user_dataset,
+        discovery_summary,
+        mo,
+        paths,
+        pl,
+        read_multi_user_dataset,
+        rejection_counts,
+        storage,
+        top_artist_overlaps,
     )
 
 
@@ -101,7 +110,9 @@ def _(campaign, discovery_summary, mo, pl, progress):
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md("## Selection and diversity")
+    mo.md("""
+    ## Selection and diversity
+    """)
     return
 
 
@@ -190,7 +201,9 @@ def _(dataset, mo):
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md("## Listening activity and artist coverage")
+    mo.md("""
+    ## Listening activity and artist coverage
+    """)
     return
 
 
@@ -258,7 +271,9 @@ def _(analysis, mo, pl):
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md("## Metadata quality")
+    mo.md("""
+    ## Metadata quality
+    """)
     return
 
 

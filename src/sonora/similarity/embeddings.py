@@ -392,9 +392,7 @@ def find_similar_tag_artists(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Build BGE-M3 artist embeddings"
-    )
+    parser = argparse.ArgumentParser(description="Build BGE-M3 artist embeddings")
     parser.add_argument("--input", choices=("summary", "tags"), default="summary")
     parser.add_argument("--tag-variant", choices=TAG_VARIANTS, default="unweighted")
     args = parser.parse_args()

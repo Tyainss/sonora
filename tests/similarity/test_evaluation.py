@@ -53,9 +53,10 @@ def test_freezes_top_500_and_resolves_ranked_references(tmp_path):
     _inputs(paths, changed=True)
     assert build_artist_similarity_evaluation(paths=paths) == output
     assert output.read_bytes() == original
-    assert "id-500" not in load_artist_similarity_evaluation(paths=paths)[
-        "candidate_artist_ids"
-    ]
+    assert (
+        "id-500"
+        not in load_artist_similarity_evaluation(paths=paths)["candidate_artist_ids"]
+    )
 
 
 def test_updates_references_without_changing_pool(tmp_path):
@@ -83,9 +84,9 @@ def test_rejects_reference_not_in_candidate_pool(tmp_path):
     paths = DataPaths(data_dir=tmp_path / "data")
     _inputs(paths, changed=True)
     paths.artist_similarity_references.write_text(
-        json.dumps({
-            "Artist 0": ["Artist 99", "Artist 1", "Artist 2", "Artist 3", "Artist 4"]
-        }),
+        json.dumps(
+            {"Artist 0": ["Artist 99", "Artist 1", "Artist 2", "Artist 3", "Artist 4"]}
+        ),
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="not found in frozen top 500"):
@@ -113,16 +114,21 @@ def test_scores_known_matches_and_missing_queries():
     )
     tfidf = scores.filter(pl.col("Approach") == "TF-IDF").row(0, named=True)
     assert {key: value for key, value in tfidf.items() if key != "NDCG@10"} == {
-        "Approach": "TF-IDF", "Artist": "Alpha", "Available": True,
-        "Top 5": 4, "Top 10": 5,
+        "Approach": "TF-IDF",
+        "Artist": "Alpha",
+        "Available": True,
+        "Top 5": 4,
+        "Top 10": 5,
     }
     assert 0 < tfidf["NDCG@10"] < 1
-    assert scores.filter(pl.col("Approach") == "BGE-M3 tags").row(0, named=True)[
-        "NDCG@10"
-    ] is None
-    assert scores.filter(pl.col("Approach") == "BGE-M3 tags").row(0, named=True)[
-        "Top 5"
-    ] == 0
+    assert (
+        scores.filter(pl.col("Approach") == "BGE-M3 tags").row(0, named=True)["NDCG@10"]
+        is None
+    )
+    assert (
+        scores.filter(pl.col("Approach") == "BGE-M3 tags").row(0, named=True)["Top 5"]
+        == 0
+    )
     with pytest.raises(ValueError, match="Invalid"):
         score_artist_similarity(snapshot, {"Invalid": {"a": ["g", "g"]}})
     with pytest.raises(ValueError, match="Invalid"):
@@ -136,9 +142,7 @@ def test_ndcg_rewards_order_and_important_references():
             {
                 "artist_id": "a",
                 "canonical_name": "Alpha",
-                "matches": [
-                    {"artist_id": name} for name in ("b", "c", "d", "e", "f")
-                ],
+                "matches": [{"artist_id": name} for name in ("b", "c", "d", "e", "f")],
             }
         ],
     }
@@ -216,7 +220,11 @@ def test_loads_separate_references_over_the_same_pool(tmp_path):
     human, llm = sets.values()
     assert llm["candidate_artist_ids"] == human["candidate_artist_ids"]
     assert [r["artist_id"] for r in llm["references"][0]["matches"]] == [
-        "id-005", "id-004", "id-003", "id-002", "id-001"
+        "id-005",
+        "id-004",
+        "id-003",
+        "id-002",
+        "id-001",
     ]
     assert llm["references"][0]["matches"][0]["why_similar"] == "Reason 5"
     assert human["references"][0]["matches"][0]["artist_id"] == "id-001"
