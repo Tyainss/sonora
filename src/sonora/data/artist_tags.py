@@ -59,7 +59,7 @@ class _Record:
 def _read_mapping(path: Path) -> tuple[list[dict], bool]:
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
-        raise ValueError(f"Invalid artist mapping: {path}")
+        raise TypeError(f"Invalid artist mapping: {path}")
     mapping = payload.get("artists")
     refresh = payload.get("refresh")
     if not isinstance(mapping, list) or not mapping or not isinstance(refresh, bool):
@@ -83,7 +83,7 @@ def _read_mapping(path: Path) -> tuple[list[dict], bool]:
 def _extract_tags(raw: dict) -> tuple[str | None, list[dict]]:
     block = raw.get("toptags")
     if not isinstance(block, dict):
-        raise ValueError("Invalid Last.fm tags response")
+        raise TypeError("Invalid Last.fm tags response")
     attributes = block.get("@attr")
     reported = attributes.get("artist") if isinstance(attributes, dict) else None
     if not isinstance(reported, str) or not reported.strip():
@@ -92,11 +92,11 @@ def _extract_tags(raw: dict) -> tuple[str | None, list[dict]]:
     if isinstance(items, dict):
         items = [items]
     if not isinstance(items, list):
-        raise ValueError("Last.fm tags must be a list")
+        raise TypeError("Last.fm tags must be a list")
     tags: dict[str, dict] = {}
     for item in items:
         if not isinstance(item, dict):
-            raise ValueError("Invalid Last.fm tag")
+            raise TypeError("Invalid Last.fm tag")
         name = item.get("name")
         weight = item.get("count")
         if not isinstance(name, str) or not name.strip():

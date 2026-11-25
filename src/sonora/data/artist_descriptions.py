@@ -58,7 +58,7 @@ class _Record:
 def _read_mapping(path: Path) -> tuple[list[dict], bool]:
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
-        raise ValueError(f"Invalid artist mapping: {path}")
+        raise TypeError(f"Invalid artist mapping: {path}")
     mapping = payload.get("artists")
     refresh = payload.get("refresh")
     if not isinstance(mapping, list) or not mapping or not isinstance(refresh, bool):
@@ -83,14 +83,14 @@ def _extract_description(
     raw: dict,
 ) -> tuple[str | None, str | None, str | None, str | None]:
     if not isinstance(raw, dict) or not isinstance(raw.get("artist"), dict):
-        raise ValueError("Invalid Last.fm artist info response")
+        raise TypeError("Invalid Last.fm artist info response")
     artist = raw["artist"]
     reported = artist.get("name")
     if not isinstance(reported, str) or not reported.strip():
         reported = None
     bio = artist.get("bio") or {}
     if not isinstance(bio, dict):
-        raise ValueError("Invalid Last.fm artist biography")
+        raise TypeError("Invalid Last.fm artist biography")
     summary = bio.get("summary")
     content = bio.get("content")
     if (summary is not None and not isinstance(summary, str)) or (

@@ -90,7 +90,7 @@ def _request_json(url: str, params: dict | None, user_agent: str) -> dict | None
             return None
         raise RuntimeError(f"HTTP {exc.code} from {endpoint}") from None
     if not isinstance(payload, dict):
-        raise ValueError(f"Unexpected API response from {endpoint}")
+        raise TypeError(f"Unexpected API response from {endpoint}")
     return payload
 
 
@@ -117,13 +117,13 @@ def _lastfm_description(name: str, api_key: str, user_agent: str) -> dict:
         }
     artist = response.get("artist")
     if not isinstance(artist, dict):
-        raise ValueError(f"Unexpected Last.fm artist response for {name}")
+        raise TypeError(f"Unexpected Last.fm artist response for {name}")
     reported_name = artist.get("name")
     if not isinstance(reported_name, str):
-        raise ValueError(f"Missing Last.fm artist name for {name}")
+        raise TypeError(f"Missing Last.fm artist name for {name}")
     bio = artist.get("bio") or {}
     if not isinstance(bio, dict):
-        raise ValueError(f"Unexpected Last.fm biography for {name}")
+        raise TypeError(f"Unexpected Last.fm biography for {name}")
     if " ".join(reported_name.split()).casefold() != " ".join(name.split()).casefold():
         status = "identity_mismatch"
     elif bio.get("summary") or bio.get("content"):
