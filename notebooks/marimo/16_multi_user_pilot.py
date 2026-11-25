@@ -141,11 +141,14 @@ def _(mo, overlaps, pl):
     if _pairs:
         _low = overlaps.filter(pl.col("shared_top_artists") <= 1).height
         _high = overlaps.filter(pl.col("shared_top_artists") >= 10).height
-        mo.md(f"""
+        _output = mo.md(f"""
         {_low / _pairs:.1%} of user pairs share at most one top-20 artist, and {_high:,} of {_pairs:,} share ten or more.
 
         {"Most users have substantially different favorite artists." if _low > _pairs / 2 else "Many user pairs share more than one favorite artist."} This does not establish diversity across musical communities.
         """)
+    else:
+        _output = None
+    _output
     return
 
 
@@ -188,7 +191,7 @@ def _(dataset, mo):
             if source["undated_record_count"]
         ]
         _details = "\n        ".join(_affected)
-        mo.md(f"""
+        _output = mo.md(f"""
         ### Undated records
 
         **{dataset.manifest['undated_record_count']:,} records** have timestamps before 2002.
@@ -196,6 +199,9 @@ def _(dataset, mo):
 
         {_details}
         """)
+    else:
+        _output = None
+    _output
     return
 
 
