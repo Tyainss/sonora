@@ -207,5 +207,129 @@ def _(coverage, mo):
     return
 
 
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## Which artists are suitable for evaluating discovery?
+
+    Compare a minimum number of listens, the most-listened-to fraction of each
+    user's artists, and a combination of both. Artists tied at a ranking cutoff
+    are all included.
+    """)
+    return
+
+
+@app.cell
+def _(activity, interactions, pl):
+    _ranked = interactions.with_columns(
+        pl.col("listens").rank(method="min", descending=True).over("user_id").alias("artist_rank"),
+        pl.len().over("user_id").alias("user_artists"),
+    )
+    _rules = [
+        ("5+ listens", 5, None),
+        ("10+ listens", 10, None),
+        ("20+ listens", 20, None),
+        ("Top 20%", None, 0.2),
+        ("Top 50%", None, 0.5),
+        ("10+ listens and top 20%", 10, 0.2),
+        ("10+ listens and top 50%", 10, 0.5),
+    ]
+    _users = activity.select("user_id", "listens", "artists").sort("listens", "user_id")
+    _users = _users.with_row_index("_position").with_columns(
+        pl.when(pl.col("_position") < _users.height // 3)
+        .then(pl.lit("Lower"))
+        .when(pl.col("_position") < 2 * _users.height // 3)
+        .then(pl.lit("Middle"))
+        .otherwise(pl.lit("Higher"))
+        .alias("activity_group")
+    ).drop("_position")
+    _rows = []
+    for _label, _minimum, _fraction in _rules:
+        _eligible = _ranked.filter(
+            (pl.col("listens") >= _minimum if _minimum is not None else pl.lit(True))
+            & (
+                pl.col("artist_rank") <= (pl.col("user_artists") * _fraction).ceil()
+                if _fraction is not None else pl.lit(True)
+            )
+        )
+        _counts = _eligible.group_by("user_id").agg(
+            pl.len().alias("queries"),
+            (pl.col("listens") < 5).sum().alias("few_listens"),
+            pl.col("listens").sum().alias("eligible_listens"),
+        )
+        _rows.append(
+            _users.join(_counts, on="user_id", how="left")
+            .with_columns(pl.col("queries", "few_listens", "eligible_listens").fill_null(0))
+            .with_columns(
+                pl.lit(_label).alias("rule"),
+                (100 * pl.col("queries") / pl.col("artists")).alias("artist_share"),
+                (100 * pl.col("eligible_listens") / pl.col("listens")).alias("listen_share"),
+            )
+        )
+    query_eligibility = pl.concat(_rows)
+    return (query_eligibility,)
+
+
+@app.cell
+def _(pl, query_eligibility):
+    eligibility_summary = (
+        query_eligibility.group_by("rule", maintain_order=True)
+        .agg(
+            pl.col("queries").min().alias("Min queries per user"),
+            pl.col("queries").median().alias("Median queries per user"),
+            (pl.col("queries") == 0).sum().alias("Users without queries"),
+            (100 * pl.col("few_listens").sum() / pl.col("queries").sum())
+            .fill_nan(None).alias("Queries with <5 listens (%)"),
+            pl.col("listen_share").median().alias("Median share of listens kept (%)"),
+        )
+        .rename({"rule": "Eligibility rule"})
+        .with_columns(pl.selectors.numeric().round(1))
+    )
+    eligibility_summary
+    return (eligibility_summary,)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### Does the rule affect users with shorter histories differently?
+
+    Users are divided into three similarly sized groups by total listens. Each
+    value is the median percentage of a user's artists that remain eligible.
+    """)
+    return
+
+
+@app.cell
+def _(pl, query_eligibility):
+    eligibility_by_activity = (
+        query_eligibility.group_by("rule", maintain_order=True)
+        .agg(
+            pl.col("artist_share").filter(pl.col("activity_group") == _group)
+            .median().alias(_group)
+            for _group in ["Lower", "Middle", "Higher"]
+        )
+        .rename({"rule": "Eligibility rule"})
+        .with_columns(pl.selectors.numeric().round(1))
+    )
+    eligibility_by_activity
+    return (eligibility_by_activity,)
+
+
+@app.cell(hide_code=True)
+def _(eligibility_by_activity, eligibility_summary, mo, pl):
+    _absolute = eligibility_by_activity.filter(pl.col("Eligibility rule") == "10+ listens").row(0, named=True)
+    _relative = eligibility_summary.filter(pl.col("Eligibility rule") == "Top 20%").row(0, named=True)
+    _combined = eligibility_summary.filter(pl.col("Eligibility rule") == "10+ listens and top 20%").row(0, named=True)
+    mo.md(f"""
+    With a minimum of 10 listens, users in the lower-activity group keep a median of **{_absolute['Lower']:.1f}%** of their artists, compared with **{_absolute['Higher']:.1f}%** in the higher-activity group.
+
+    Selecting the top 20% by listen count gives a median of **{_relative['Median queries per user']:,.0f}** query artists per user. Adding a minimum of 10 listens reduces this to **{_combined['Median queries per user']:,.0f}** and leaves **{_combined['Users without queries']}** users without eligible artists.
+
+    These comparisons show how the rules affect the size and composition of the evaluation set, not which rule produces the best discovery results.
+    """)
+    return
+
+
 if __name__ == "__main__":
     app.run()
