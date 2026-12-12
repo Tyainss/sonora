@@ -202,7 +202,7 @@ def _(coverage, mo):
     mo.md(f"""
     **{_two['Any listen']:,} artists** have at least two listeners, compared with **{_two['2+ days each']:,}** when both listeners must have heard the artist on different days.
 
-    Requiring more listening evidence can reduce the number of artists we can compare. These counts describe artist coverage, not how many listeners a particular pair of artists shares.
+    Requiring more listening evidence can reduce the number of artists we can compare.
     """)
     return
 
@@ -325,10 +325,95 @@ def _(eligibility_by_activity, eligibility_summary, mo, pl):
     With a minimum of 10 listens, users in the lower-activity group keep a median of **{_absolute['Lower']:.1f}%** of their artists, compared with **{_absolute['Higher']:.1f}%** in the higher-activity group.
 
     Selecting the top 20% by listen count gives a median of **{_relative['Median queries per user']:,.0f}** query artists per user. Adding a minimum of 10 listens reduces this to **{_combined['Median queries per user']:,.0f}** and leaves **{_combined['Users without queries']}** users without eligible artists.
-
-    These comparisons show how the rules affect the size and composition of the evaluation set, not which rule produces the best discovery results.
     """)
     return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## How much weight should each artist receive?
+
+    Compare listens and active days, using raw counts and log(1 + count).
+    """)
+    return
+
+
+@app.cell
+def _(interactions, pl):
+    _rows = []
+    for _label, _gain in [
+        ("Listens", pl.col("listens").cast(pl.Float64)),
+        ("Log listens", pl.col("listens").log1p()),
+        ("Active days", pl.col("active_days").cast(pl.Float64)),
+        ("Log active days", pl.col("active_days").log1p()),
+    ]:
+        _per_user = (
+            interactions.with_columns(_gain.alias("gain"))
+            .group_by("user_id")
+            .agg(
+                pl.col("gain").max().alias("top_gain"),
+                pl.col("gain").top_k(10).sum().alias("top_ten_gain"),
+                pl.col("gain").filter(pl.col("listens") == 1).sum().alias("single_gain"),
+                pl.col("gain").sum().alias("total_gain"),
+            )
+        )
+        _rows.append({
+            "Relevance": _label,
+            "Top artist share of top 10 (%)": 100 * (
+                _per_user["top_gain"] / _per_user["top_ten_gain"]
+            ).median(),
+            "Top 10 share of all credit (%)": 100 * (
+                _per_user["top_ten_gain"] / _per_user["total_gain"]
+            ).median(),
+            "Artists heard once share of credit (%)": 100 * (
+                _per_user["single_gain"] / _per_user["total_gain"]
+            ).median(),
+        })
+    relevance_summary = pl.DataFrame(_rows).with_columns(pl.selectors.numeric().round(1))
+    relevance_summary
+    return (relevance_summary,)
+
+
+@app.cell(hide_code=True)
+def _(mo, pl, relevance_summary):
+    _raw = relevance_summary.filter(pl.col("Relevance") == "Listens").row(0, named=True)
+    _log = relevance_summary.filter(pl.col("Relevance") == "Log listens").row(0, named=True)
+    mo.md(f"""
+    With raw listens, the top artist accounts for **{_raw['Top artist share of top 10 (%)']:.1f}%** of the credit among the ten most-listened-to artists for a typical user, compared with **{_log['Top artist share of top 10 (%)']:.1f}%** after the log transformation.
+
+    Artists heard once account for {_raw['Artists heard once share of credit (%)']:.1f}% of the total credit with raw listens and {_log['Artists heard once share of credit (%)']:.1f}% with log listens.
+    """)
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ### Do listens and active days rank artists similarly?
+
+    Compare their rankings for artists heard at least 10 times using Spearman
+    correlation. A value of 1 means the rankings agree perfectly.
+    """)
+    return
+
+
+@app.cell
+def _(interactions, pl):
+    _per_user = (
+        interactions.filter(pl.col("listens") >= 10)
+        .group_by("user_id")
+        .agg(pl.corr("listens", "active_days", method="spearman").alias("correlation"))
+        .with_columns(pl.col("correlation").fill_nan(None))
+    )
+    relevance_rank_agreement = _per_user.select(
+        pl.col("correlation").count().alias("Users with defined correlation"),
+        pl.col("correlation").quantile(0.1).alias("10th percentile"),
+        pl.col("correlation").median().alias("Median"),
+        pl.col("correlation").quantile(0.9).alias("90th percentile"),
+    ).with_columns(pl.selectors.float().round(2))
+    relevance_rank_agreement
+    return (relevance_rank_agreement,)
 
 
 if __name__ == "__main__":
