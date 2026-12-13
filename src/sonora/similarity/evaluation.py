@@ -148,9 +148,7 @@ def build_artist_similarity_evaluation(
     return output
 
 
-def load_artist_similarity_evaluation(
-    *, paths: DataPaths = DEFAULT_DATA_PATHS
-) -> dict:
+def load_artist_similarity_evaluation(*, paths: DataPaths = DEFAULT_DATA_PATHS) -> dict:
     snapshot = json.loads(
         paths.artist_similarity_evaluation.read_text(encoding="utf-8")
     )
@@ -158,9 +156,10 @@ def load_artist_similarity_evaluation(
         raise ValueError("Unsupported similarity evaluation snapshot")
     if snapshot["references_sha256"] != _sha256(paths.artist_similarity_references):
         raise ValueError("References changed; rebuild with --update-references")
-    if len(snapshot["candidate_artist_ids"]) != _TOP_N or len(
-        set(snapshot["candidate_artist_ids"])
-    ) != _TOP_N:
+    if (
+        len(snapshot["candidate_artist_ids"]) != _TOP_N
+        or len(set(snapshot["candidate_artist_ids"])) != _TOP_N
+    ):
         raise ValueError("Invalid frozen candidate pool")
     pool = set(snapshot["candidate_artist_ids"])
     if any(
@@ -171,7 +170,6 @@ def load_artist_similarity_evaluation(
     ):
         raise ValueError("Reference artists must belong to the frozen candidate pool")
     return snapshot
-
 
 
 def load_artist_similarity_reference_sets(
@@ -245,9 +243,10 @@ def load_artist_similarity_reference_sets(
     llm_references = []
     for reference in snapshot["references"]:
         ranked = by_artist[reference["artist_id"]]
-        if set(ranked) != set(range(1, 6)) or len(
-            {match["artist_id"] for match in ranked.values()}
-        ) != 5:
+        if (
+            set(ranked) != set(range(1, 6))
+            or len({match["artist_id"] for match in ranked.values()}) != 5
+        ):
             raise ValueError(f"Invalid LLM matches for {reference['canonical_name']}")
         llm_references.append(
             {
@@ -281,12 +280,8 @@ def score_artist_similarity(
         for reference in snapshot["references"]:
             artist_id = reference["artist_id"]
             ranked = artist_rankings.get(artist_id, [])
-            if (
-                len(set(ranked)) != len(ranked)
-                or any(
-                    candidate not in pool or candidate == artist_id
-                    for candidate in ranked
-                )
+            if len(set(ranked)) != len(ranked) or any(
+                candidate not in pool or candidate == artist_id for candidate in ranked
             ):
                 raise ValueError(f"Invalid {approach} ranking for {artist_id}")
             relevance = {
@@ -308,7 +303,9 @@ def score_artist_similarity(
                     "Available": artist_id in artist_rankings,
                     "Top 5": len(set(relevance).intersection(ranked[:5])),
                     "Top 10": len(set(relevance).intersection(ranked[:10])),
-                    "NDCG@10": dcg / ideal_dcg if artist_id in artist_rankings else None,
+                    "NDCG@10": dcg / ideal_dcg
+                    if artist_id in artist_rankings
+                    else None,
                 }
             )
     return pl.DataFrame(rows)

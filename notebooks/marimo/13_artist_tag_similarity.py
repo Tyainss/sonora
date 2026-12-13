@@ -813,7 +813,9 @@ def _(
     reference_sets,
     weighted_tag_embeddings,
 ):
-    from sonora.similarity.evaluation import score_artist_similarity as _score_artist_similarity
+    from sonora.similarity.evaluation import (
+        score_artist_similarity as _score_artist_similarity,
+    )
 
     weighted_rankings = {"BGE-M3 tags": reference_rankings["BGE-M3 tags"]}
     weighted_scores = None

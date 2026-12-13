@@ -186,7 +186,9 @@ def test_cleaning_removes_known_artifacts_without_discarding_context():
         ("experimental hip-hop", 50),
         ("rare niche style", 40),
     ]
-    assert clean_artist_tags([{"name": name, "weight": weight} for name, weight in raw]) == [
+    assert clean_artist_tags(
+        [{"name": name, "weight": weight} for name, weight in raw]
+    ) == [
         {"name": "american", "weight": 100},
         {"name": "female vocalists", "weight": 90},
         {"name": "portuguese", "weight": 80},
@@ -215,9 +217,9 @@ def test_cleaned_similarity_joins_aliases_and_excludes_artifact_only_artists():
     assert find_similar_artists(cleaned, "a", representation="binary")[
         "artist_id"
     ].to_list() == ["b"]
-    assert find_similar_artists(cleaned, "a", representation="weighted")[
-        "similarity"
-    ][0] == pytest.approx(1.0)
+    assert find_similar_artists(cleaned, "a", representation="weighted")["similarity"][
+        0
+    ] == pytest.approx(1.0)
 
 
 def test_negative_weights_are_rejected_even_if_cleaning_would_discard_them():

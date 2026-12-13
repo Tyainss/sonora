@@ -47,9 +47,7 @@ def setup(tmp_path, monkeypatch):
                 raise KeyboardInterrupt
             outcome = responses.get(artist_name)
             if outcome == "failed":
-                raise HttpRequestError(
-                    "GET", self.base_url, 503, "Service unavailable"
-                )
+                raise HttpRequestError("GET", self.base_url, 503, "Service unavailable")
             if artist_name == "Beta" or outcome == "empty":
                 tags = []
             else:
@@ -66,9 +64,7 @@ def setup(tmp_path, monkeypatch):
             attributes = {} if outcome == "unverified" else {"artist": reported}
             return ArtistMetadataResponse(
                 status="success" if tags else "empty",
-                raw_response={
-                    "toptags": {"@attr": attributes, "tag": tags}
-                },
+                raw_response={"toptags": {"@attr": attributes, "tag": tags}},
                 http_status=200,
                 wire_attempts=1,
             )
@@ -77,7 +73,9 @@ def setup(tmp_path, monkeypatch):
     return paths, calls, interrupted, responses
 
 
-def test_collect_and_build_are_incremental_and_preserve_missing_status(setup, monkeypatch):
+def test_collect_and_build_are_incremental_and_preserve_missing_status(
+    setup, monkeypatch
+):
     paths, calls, _, _ = setup
     assert artist_tags.collect_artist_tags(paths=paths) == 3
     assert calls == ["Alpha", "Beta", "Gamma"]
@@ -86,7 +84,9 @@ def test_collect_and_build_are_incremental_and_preserve_missing_status(setup, mo
     frame = pl.read_parquet(output).sort("artist_id")
     assert frame.get_column("artist_id").to_list() == ["id-a", "id-b", "id-c"]
     assert frame.get_column("status").to_list() == [
-        "success", "empty", "identity_mismatch"
+        "success",
+        "empty",
+        "identity_mismatch",
     ]
     assert frame.row(0, named=True)["tags"] == [
         {"name": "Indie Rock", "weight": 100},
@@ -124,9 +124,10 @@ def test_new_and_renamed_artists_are_collected_without_repeating_existing(setup)
     assert artist_tags.collect_artist_tags(paths=paths) == 2
     assert calls == ["Beta Renamed", "Delta"]
     frame = pl.read_parquet(artist_tags.build_curated_artist_tags(paths=paths))
-    assert frame.filter(pl.col("artist_id") == "id-b").row(0, named=True)[
-        "queried_name"
-    ] == "Beta Renamed"
+    assert (
+        frame.filter(pl.col("artist_id") == "id-b").row(0, named=True)["queried_name"]
+        == "Beta Renamed"
+    )
 
 
 def test_case_only_rename_does_not_repeat_api_requests(setup):
@@ -261,7 +262,9 @@ def test_failed_request_can_be_collected_on_next_run(setup):
     assert frame.filter(pl.col("artist_id") == "id-a").item(0, "status") == "success"
 
 
-def test_mapping_is_written_before_network_collection_and_recoverable(setup, monkeypatch):
+def test_mapping_is_written_before_network_collection_and_recoverable(
+    setup, monkeypatch
+):
     paths, calls, _, _ = setup
     real_collect = artist_tags.collect_artist_metadata
 

@@ -4,9 +4,7 @@ from sonora.similarity.fusion import reciprocal_rank_fusion
 
 
 def test_rewards_artists_ranked_highly_by_both_approaches():
-    result = reciprocal_rank_fusion(
-        [["a", "b", "c"], ["c", "a", "d"]], top_k=4
-    )
+    result = reciprocal_rank_fusion([["a", "b", "c"], ["c", "a", "d"]], top_k=4)
     assert result == ["a", "c", "b", "d"]
 
 

@@ -21,6 +21,10 @@ class DataPaths:
         return self.raw_lastfm_dir / "scrobbles.integrity.json"
 
     @property
+    def raw_lastfm_users_dir(self) -> Path:
+        return self.raw_lastfm_dir / "users"
+
+    @property
     def raw_lastfm_artist_tags_dir(self) -> Path:
         return self.raw_lastfm_dir / "artist_tags"
 
@@ -69,9 +73,16 @@ class DataPaths:
         return self.curated_dir / "listening_events.parquet"
 
     @property
+    def undated_listening_events(self) -> Path:
+        return self.curated_dir / "undated_listening_events.parquet"
+
+    @property
     def artist_summary_embeddings(self) -> Path:
         return (
-            self.data_dir / "processed" / "similarity" / "artist_summary_embeddings.parquet"
+            self.data_dir
+            / "processed"
+            / "similarity"
+            / "artist_summary_embeddings.parquet"
         )
 
     @property
@@ -80,7 +91,9 @@ class DataPaths:
 
     @property
     def artist_tag_embeddings(self) -> Path:
-        return self.data_dir / "processed" / "similarity" / "artist_tag_embeddings.parquet"
+        return (
+            self.data_dir / "processed" / "similarity" / "artist_tag_embeddings.parquet"
+        )
 
     @property
     def artist_tag_embeddings_metadata(self) -> Path:
@@ -96,12 +109,17 @@ class DataPaths:
 
     @property
     def artist_similarity_reference_metadata(self) -> Path:
-        return self.data_dir / "evaluation" / "artist_similarity_reference_metadata.json"
+        return (
+            self.data_dir / "evaluation" / "artist_similarity_reference_metadata.json"
+        )
 
     @property
     def artist_similarity_evaluation(self) -> Path:
         return (
-            self.data_dir / "processed" / "similarity" / "artist_similarity_evaluation.json"
+            self.data_dir
+            / "processed"
+            / "similarity"
+            / "artist_similarity_evaluation.json"
         )
 
     @property
@@ -122,3 +140,4 @@ class DataPaths:
 
 
 DEFAULT_DATA_PATHS = DataPaths()
+DEFAULT_MULTI_USER_PATHS = DataPaths(data_dir=Path("data/multi_user"))

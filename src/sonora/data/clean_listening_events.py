@@ -20,6 +20,7 @@ def clean_listening_events(
     scrobbles: pl.LazyFrame,
     *,
     user_id: str,
+    deduplicate: bool = True,
 ) -> pl.LazyFrame:
     """Apply safe structural cleaning to raw Last.fm scrobbles."""
     _validate_user_id(user_id)
@@ -42,7 +43,7 @@ def clean_listening_events(
         .alias("album_mbid")
     )
 
-    return scrobbles.select(
+    cleaned = scrobbles.select(
         pl.lit(user_id).alias("user_id"),
         pl.from_epoch("timestamp_unix", time_unit="s")
         .dt.replace_time_zone("UTC")
@@ -54,7 +55,8 @@ def clean_listening_events(
         _clean_string("mbid").alias("track_mbid"),
         album_mbid,
         pl.lit("lastfm").alias("source"),
-    ).unique(maintain_order=True)
+    )
+    return cleaned.unique(maintain_order=True) if deduplicate else cleaned
 
 
 def build_listening_events_clean(

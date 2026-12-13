@@ -15,7 +15,11 @@ from lastfm_export.pipelines.artist_metadata import collect_artist_metadata
 
 from sonora.data.artist_identity import (
     ambiguous_artist_ids as _ambiguous_artist_ids,
+)
+from sonora.data.artist_identity import (
     artist_catalogue as _artist_catalogue,
+)
+from sonora.data.artist_identity import (
     name_key as _name_key,
 )
 from sonora.data.paths import DEFAULT_DATA_PATHS, DataPaths
@@ -32,7 +36,11 @@ _OUTPUT_SCHEMA = {
     "tags": _TAG_SCHEMA,
 }
 _COMPLETED = {
-    "success", "empty", "not_found", "identity_mismatch", "identity_unverified"
+    "success",
+    "empty",
+    "not_found",
+    "identity_mismatch",
+    "identity_unverified",
 }
 _STATUS_PRIORITY = {"success": 2, "empty": 1}
 
@@ -51,7 +59,7 @@ class _Record:
 def _read_mapping(path: Path) -> tuple[list[dict], bool]:
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
-        raise ValueError(f"Invalid artist mapping: {path}")
+        raise TypeError(f"Invalid artist mapping: {path}")
     mapping = payload.get("artists")
     refresh = payload.get("refresh")
     if not isinstance(mapping, list) or not mapping or not isinstance(refresh, bool):
@@ -75,7 +83,7 @@ def _read_mapping(path: Path) -> tuple[list[dict], bool]:
 def _extract_tags(raw: dict) -> tuple[str | None, list[dict]]:
     block = raw.get("toptags")
     if not isinstance(block, dict):
-        raise ValueError("Invalid Last.fm tags response")
+        raise TypeError("Invalid Last.fm tags response")
     attributes = block.get("@attr")
     reported = attributes.get("artist") if isinstance(attributes, dict) else None
     if not isinstance(reported, str) or not reported.strip():
@@ -84,11 +92,11 @@ def _extract_tags(raw: dict) -> tuple[str | None, list[dict]]:
     if isinstance(items, dict):
         items = [items]
     if not isinstance(items, list):
-        raise ValueError("Last.fm tags must be a list")
+        raise TypeError("Last.fm tags must be a list")
     tags: dict[str, dict] = {}
     for item in items:
         if not isinstance(item, dict):
-            raise ValueError("Invalid Last.fm tag")
+            raise TypeError("Invalid Last.fm tag")
         name = item.get("name")
         weight = item.get("count")
         if not isinstance(name, str) or not name.strip():
@@ -177,7 +185,9 @@ def _latest_by_artist(
     latest: dict[str, _Record] = {}
     for record in sorted(records, key=lambda r: (r.collected_at, r.collection_id)):
         canonical_name = artists.get(record.artist_id)
-        if canonical_name is None or _name_key(canonical_name) != _name_key(record.queried_name):
+        if canonical_name is None or _name_key(canonical_name) != _name_key(
+            record.queried_name
+        ):
             continue
         prior = latest.get(record.artist_id)
         if prior is None or (
@@ -271,9 +281,7 @@ def collect_artist_tags(
     if lastfm is None:
         lastfm = _lastfm_client()
 
-    batch_name = (
-        datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + f"-{uuid4().hex[:8]}"
-    )
+    batch_name = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + f"-{uuid4().hex[:8]}"
     directory = paths.raw_lastfm_artist_tags_dir / batch_name
     _write_mapping(
         directory.with_name(f"{batch_name}.artists.json"), pending, refresh=refresh
@@ -310,7 +318,9 @@ def build_curated_artist_tags(*, paths: DataPaths = DEFAULT_DATA_PATHS) -> Path:
                 "status": (
                     "ambiguous_name"
                     if artist_id in ambiguous
-                    else record.status if record else "missing"
+                    else record.status
+                    if record
+                    else "missing"
                 ),
                 "collected_at": record.collected_at if record else None,
                 "collection_id": record.collection_id if record else None,

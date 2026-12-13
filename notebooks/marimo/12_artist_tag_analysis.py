@@ -100,12 +100,12 @@ def _(paths, pl, tagged):
         if upper is not None:
             group = group.filter(pl.col("total_listens") < upper)
         total = group.height
-        with_tags = group.filter(pl.col("tag_count") > 0).height
+        _with_tags = group.filter(pl.col("tag_count") > 0).height
         rows.append(
             {
                 "Total listens": label,
                 "Artists": total,
-                "With tags (%)": round(100 * with_tags / total, 1) if total else None,
+                "With tags (%)": round(100 * _with_tags / total, 1) if total else None,
             }
         )
     coverage_table = pl.DataFrame(rows)
@@ -149,7 +149,7 @@ def _(pl, tagged):
 
 
 @app.cell(hide_code=True)
-def _(mo, tag_frequency):
+def _(mo, pl, tag_frequency):
     _unique_tags = tag_frequency.height
     _one_artist = tag_frequency.filter(pl.col("Artists") == 1).height
     mo.md(f"""

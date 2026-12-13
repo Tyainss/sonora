@@ -95,6 +95,7 @@ def resolve_artist_identities(
     candidate_config: ArtistCandidateConfig = DEFAULT_ARTIST_CANDIDATE_CONFIG,
     resolution_config: ArtistResolutionConfig = DEFAULT_ARTIST_RESOLUTION_CONFIG,
     existing_aliases: pl.DataFrame | None = None,
+    keep_unmatchable_names: bool = False,
 ) -> ArtistResolutionResult:
     """Resolve observed artist names into conservative identity clusters."""
     observed_names = (
@@ -111,8 +112,20 @@ def resolve_artist_identities(
     focus_artist_names = (
         observed_name_set - set(existing_map) if existing_aliases is not None else None
     )
+    candidate_events = events
+    if keep_unmatchable_names:
+        # Keep these names in the cluster input, but out of every candidate block.
+        unmatchable_names = observed_names.filter(
+            normalize_for_comparison(pl.col("observed_artist_name")).is_null()
+        ).get_column("observed_artist_name")
+        if len(unmatchable_names):
+            candidate_events = events.filter(
+                ~pl.col("artist_name").is_in(unmatchable_names.implode())
+            )
+            if focus_artist_names is not None:
+                focus_artist_names.difference_update(unmatchable_names)
     evidence = build_artist_candidate_evidence(
-        events,
+        candidate_events,
         candidate_config=candidate_config,
         focus_artist_names=focus_artist_names,
     )
@@ -442,17 +455,13 @@ def _existing_alias_map(
     if duplicate_names:
         raise ValueError("Existing artist aliases must map each name once")
 
-    existing_names = set(existing_aliases.get_column("observed_artist_name").to_list())
-    missing_from_events = sorted(existing_names - observed_names)
-    if missing_from_events:
-        raise ValueError(
-            "Existing artist aliases are absent from the current listening history: "
-            f"{missing_from_events}"
-        )
-
-    return dict(
-        existing_aliases.select("observed_artist_name", "artist_id").iter_rows()
-    )
+    return {
+        name: artist_id
+        for name, artist_id in existing_aliases.select(
+            "observed_artist_name", "artist_id"
+        ).iter_rows()
+        if name in observed_names
+    }
 
 
 @dataclass(frozen=True, slots=True)
