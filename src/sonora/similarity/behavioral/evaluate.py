@@ -1,6 +1,7 @@
 """Evaluate shared artist rankings against individual held-out histories."""
 
 import json
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -76,6 +77,21 @@ def _evaluate(data, generate):
             ):
                 raise ValueError(f"Invalid ranking for {q} in fold {fold}")
             rankings[fold][q] = list(ranked)
+    metrics = _score_queries(data, supports, rankings)
+    users, summary = summarize(metrics)
+    pairs, stability = compare_folds(queries, supports, rankings)
+    ranked = pl.DataFrame(
+        ((f, q, r) for f, items in rankings.items() for q, r in items.items()),
+        schema={"fold": pl.Int64, "query": pl.String, "ranking": pl.List(pl.String)},
+        orient="row",
+    )
+    return EvaluationResult(
+        data.assignments, ranked, metrics, users, summary, pairs, stability
+    )
+
+
+def _score_queries(data, supports, rankings, *, matched=False):
+    sizes = {f: Counter(s.values()) for f, s in supports.items()} if matched else {}
     histories = {
         u: {
             a: (n, d)
@@ -97,20 +113,41 @@ def _evaluate(data, generate):
         ):
             fold = assignments[user]
             yield from score_user(
-                user, fold, histories[user], selected, supports[fold], rankings[fold]
+                user,
+                fold,
+                histories[user],
+                selected,
+                supports[fold],
+                rankings[fold],
+                matched_sizes=sizes.get(fold),
             )
 
-    metrics = pl.from_dicts(
-        list(rows()),
+    return pl.from_dicts(
+        rows(),
         schema_overrides={m: pl.Float64 for m in (*METRICS, "relevant_coverage")},
     )
-    users, summary = summarize(metrics)
-    pairs, stability = compare_folds(queries, supports, rankings)
-    ranked = pl.DataFrame(
-        ((f, q, r) for f, items in rankings.items() for q, r in items.items()),
-        schema={"fold": pl.Int64, "query": pl.String, "ranking": pl.List(pl.String)},
-        orient="row",
-    )
-    return EvaluationResult(
-        data.assignments, ranked, metrics, users, summary, pairs, stability
+
+
+def compare_popularity_matched(
+    data: EvaluationData, result: EvaluationResult
+) -> pl.DataFrame:
+    """Compare a fitted ranking with exact listener-count matches at each position."""
+    if not result.assignments.equals(data.assignments):
+        raise ValueError("Expected the same user folds")
+    supports = {
+        f: listener_support(data.training(f)) for f in data.assignments["fold"].unique()
+    }
+    rankings = {f: {} for f in supports}
+    for fold, query, ranked in result.rankings.iter_rows():
+        rankings[fold][query] = ranked
+    rows = _score_queries(data, supports, rankings, matched=True)
+    _, expected = summarize(rows)
+    keys = ["view", "k", "group"]
+    return result.summary.join(
+        expected.select(*keys, pl.col(METRICS).name.prefix("expected_")),
+        on=keys,
+        validate="1:1",
+        maintain_order="left",
+    ).with_columns(
+        (pl.col(m) - pl.col("expected_" + m)).alias("delta_" + m) for m in METRICS
     )
