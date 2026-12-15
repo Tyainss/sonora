@@ -16,7 +16,10 @@ def _():
     from sonora.similarity.behavioral.binary import fit_binary
     from sonora.similarity.behavioral.dataset import load_interactions
     from sonora.similarity.behavioral.diagnostics import recommendation_support
-    from sonora.similarity.behavioral.evaluate import evaluate
+    from sonora.similarity.behavioral.evaluate import (
+        compare_popularity_matched,
+        evaluate,
+    )
     from sonora.similarity.behavioral.splits import prepare_evaluation
 
     paths = DataPaths(DEFAULT_MULTI_USER_PATHS.data_dir / "pilot_snapshot")
@@ -26,7 +29,7 @@ def _():
         "Jaccard": partial(fit_binary, measure="jaccard"),
         "Lift": partial(fit_binary, measure="lift"),
     }
-    return evaluate, load_interactions, methods, mo, paths, pl, prepare_evaluation, recommendation_support
+    return compare_popularity_matched, evaluate, load_interactions, methods, mo, paths, pl, prepare_evaluation, recommendation_support
 
 
 @app.cell(hide_code=True)
@@ -63,14 +66,17 @@ def _(data, mo, snapshot):
 
 
 @app.cell
-def _(data, evaluate, examples, methods, names, pl, recommendation_support):
+def _(compare_popularity_matched, data, evaluate, examples, methods, names, pl, recommendation_support):
     _summaries, _stability, _profiles, _samples = [], [], [], []
+    _comparisons = []
     _example_ids = names.filter(pl.col("canonical_name").is_in(examples))
     for _method, _fit in methods.items():
         _result = evaluate(data, _fit)
         _label = pl.lit(_method).alias("Method")
         _summaries.append(_result.summary.with_columns(_label))
         _stability.append(_result.stability.with_columns(_label))
+        if _method != "Popularity":
+            _comparisons.append(compare_popularity_matched(data, _result).with_columns(_label))
         _shown = recommendation_support(data, _result.rankings, 10)
         _stats = [
             pl.len().alias("Positions"),
@@ -101,7 +107,8 @@ def _(data, evaluate, examples, methods, names, pl, recommendation_support):
     stability = pl.concat(_stability)
     profiles = pl.concat(_profiles, how="diagonal")
     samples = pl.concat(_samples)
-    return profiles, samples, stability, summary
+    matched = pl.concat(_comparisons)
+    return matched, profiles, samples, stability, summary
 
 
 @app.cell(hide_code=True)
@@ -206,6 +213,102 @@ def _(mo):
     mo.md(r"""
     Cosine and Jaccard rise from **0.008** with one listener to **about 0.31** with ten or more. Popularity stays above 0.53 in every group with listeners. The 4,519 queries missing from training score zero for every method.
     """)
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## Do similarity methods outperform equally popular random recommendations?
+
+    For each method, keep the exact number of training listeners at every rank. Imagine drawing artists uniformly without replacement from the full training catalogue at that listener count. Only the query artist is excluded. A random match need not share a listener with it.
+
+    Each position gets the group's average listening gain and its share of artists heard at least twice. These are the exact expected values, even when several ranks use the same group.
+
+    **Difference** is the method score minus its own matched expectation. We use log listens for NDCG and percentage points for the Recall difference.
+    """)
+    return
+
+
+@app.cell
+def _(groups, matched, pl):
+    _at_ten = matched.filter(pl.col("k") == 10)
+    _scores = [
+        "Method",
+        pl.col("ndcg_log_listens").round(5).alias("NDCG@10"),
+        pl.col("expected_ndcg_log_listens").round(5).alias("Expected NDCG"),
+        pl.col("delta_ndcg_log_listens").round(5).alias("NDCG diff."),
+        (100 * pl.col("recall")).round(4).alias("Recall@10 (%)"),
+        (100 * pl.col("expected_recall")).round(4).alias("Expected (%)"),
+        (100 * pl.col("delta_recall")).round(4).alias("Diff. (pp)"),
+    ]
+    matched_groups = (
+        _at_ten.filter((pl.col("view") == "full") & (pl.col("group") != "all"))
+        .sort(pl.col("group").cast(pl.Enum(groups)), maintain_order=True)
+        .select(pl.col("group").alias("Listeners"), *_scores)
+    )
+    (
+        _at_ten.filter(pl.col("group") == "all")
+        .sort("view", maintain_order=True)
+        .select(pl.col("view").alias("History"), *_scores)
+    )
+    return (matched_groups,)
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    **Cosine and Jaccard both beat equally popular random picks.** On available queries, each gains about **0.084 NDCG@10** and **0.24 percentage points of Recall@10**. Their shared listeners help recover artists in a user's history even after matching audience size. Global popularity still scores higher overall.
+
+    Lift's gain is much smaller, at **0.00085 NDCG@10**.
+
+    Does the difference depend on how many training listeners heard the query artist? The next table uses full histories, including unserved queries.
+    """)
+    return
+
+
+@app.cell
+def _(matched_groups, mo):
+    mo.ui.table(matched_groups, selection=None, pagination=False, show_column_summaries=False)
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    For cosine and Jaccard, the gain in full-history NDCG@10 grows from **0.0065** with one listener to **about 0.106** with ten or more. Lift falls below its own baseline on both metrics in the largest audience group. With no training listeners, neither ranking serves the query.
+
+    The tables below include both history views. Blank scores mean the metric is undefined.
+    """)
+    return
+
+
+@app.cell
+def _(groups, matched, mo, pl):
+    _details = {}
+    for _metric, _label, _scale in [
+        ("ndcg_log_listens", "NDCG using log listens", 1),
+        ("ndcg_log_days", "NDCG using log active days", 1),
+        ("ndcg_listens", "NDCG using raw listens", 1),
+        ("recall", "Recall (%)", 100),
+    ]:
+        _table = (
+            matched.sort("view", "k", pl.col("group").cast(pl.Enum(["all", *groups])), maintain_order=True)
+            .select(
+                pl.col("view").alias("History"), "Method", pl.col("k").alias("K"),
+                pl.col("group").alias("Listeners"),
+                pl.col(_metric + "_users").alias("Users"),
+                pl.col(_metric + "_queries").alias("Queries"),
+                (pl.col(_metric) * _scale).round(6).alias("Original"),
+                (pl.col("expected_" + _metric) * _scale).round(6).alias("Expected"),
+                (pl.col("delta_" + _metric) * _scale).round(6).alias("Difference"),
+            )
+        )
+        _details[f"{_label} at 5, 10 and 20"] = mo.ui.table(
+            _table, selection=None, pagination=False, page_size=_table.height,
+            show_column_summaries=False,
+        )
+    mo.accordion(_details)
     return
 
 
