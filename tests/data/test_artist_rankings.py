@@ -1,4 +1,5 @@
 import json
+from uuid import uuid4
 
 import polars as pl
 import pytest
@@ -7,6 +8,7 @@ from lastfm_export.errors import HttpRequestError
 
 from sonora.data import acquire_artist_rankings as ac
 from sonora.data import acquire_lastfm as storage
+from sonora.data import curate_artist_rankings as cu
 from sonora.data.locking import writer_lock
 from sonora.data.paths import DataPaths
 
@@ -151,3 +153,61 @@ def test_recovery_budget(setup, monkeypatch):
     assert pl.read_parquet(ac._directory(paths, "c") / "artists.parquet")[
         "artist_name"
     ].to_list() == list("ABCDEFGHIJKL")
+
+
+def test_publication(setup, monkeypatch):
+    paths, _, run = setup
+    directory = paths.data_dir / "detailed"
+    detailed = cu.MultiUserDataset(directory, {"sources": []})
+    detailed.paths.curated_dir.mkdir(parents=True)
+    storage._atomic_json(directory / "manifest.json", detailed.manifest)
+    monkeypatch.setattr(cu, "read_multi_user_dataset", lambda **kwargs: detailed)
+    artist = str(uuid4())
+    pl.DataFrame({"artist_id": [artist], "canonical_name": ["A"]}).write_parquet(
+        detailed.paths.curated_artists
+    )
+    pl.DataFrame(
+        {"observed_artist_name": ["A", "Alias"], "artist_id": [artist, artist]}
+    ).write_parquet(detailed.paths.curated_artist_aliases)
+    run((200, page(["A", "Alias", "New"])))
+
+    def build():
+        return cu.build_artist_rankings(paths=paths)
+
+    one = build()
+    assert one.directory == build().directory
+    pairs = pl.read_parquet(one.paths.curated_user_artists)
+    assert dict(pairs.select("artist_id", "listens").iter_rows())[artist] == 2
+    new_id = pairs.filter(pl.col("listens") == 1)["artist_id"].item()
+    run((200, page(["New"])))
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            pl.DataFrame, "write_parquet", lambda *a: (_ for _ in ()).throw(OSError())
+        )
+        with pytest.raises(OSError):
+            build()
+    assert cu.read_artist_rankings(paths=paths).directory == one.directory
+    two = build()
+    assert (
+        pl.read_parquet(two.paths.curated_user_artists)
+        .filter(pl.col("artist_id") == new_id)
+        .height
+        == 2
+    )
+    # A later detailed build cannot silently replace an assigned artist ID.
+    existing = pl.read_parquet(detailed.paths.curated_artist_aliases)
+    existing.vstack(
+        pl.DataFrame({"observed_artist_name": ["New"], "artist_id": [artist]})
+    ).write_parquet(detailed.paths.curated_artist_aliases)
+    storage._atomic_json(directory / "manifest.json", {"changed": True})
+    with pytest.raises(ValueError, match="map once"):
+        build()
+    assert cu.read_artist_rankings(paths=paths).directory == two.directory
+    existing.write_parquet(detailed.paths.curated_artist_aliases)
+    detailed.manifest["sources"] = [{"username": "C", "user_id": "pilot"}]
+    with pytest.raises(ValueError, match="Conflicting"):
+        build()
+    detailed.manifest["sources"] = []
+    (ac._directory(paths, "c") / "artists.parquet").write_bytes(b"broken")
+    with pytest.raises(ValueError, match="checksum"):
+        build()
