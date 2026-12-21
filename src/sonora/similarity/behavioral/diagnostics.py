@@ -8,7 +8,7 @@ from sonora.similarity.behavioral.splits import EvaluationData, support_group
 def recommendation_support(
     data: EvaluationData, rankings: pl.DataFrame, k: int
 ) -> pl.DataFrame:
-    """One row per returned position per eligible user-query, without padding."""
+    """Count support for each shown position, including pairs lost after filtering."""
     queries = data.queries.join(data.assignments, on="user_id").rename(
         {"artist_id": "query"}
     )
@@ -26,9 +26,9 @@ def recommendation_support(
             for user, query, ranked in frame.select(
                 "user_id", "query", "ranking"
             ).iter_rows():
-                audience = listeners[query]
+                audience = listeners.get(query, set())
                 for rank, artist in enumerate(ranked[:k], 1):
-                    other = listeners[artist]
+                    other = listeners.get(artist, set())
                     yield (
                         fold,
                         user,

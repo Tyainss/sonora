@@ -1,5 +1,6 @@
 """Shared user folds and training catalogues."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -14,11 +15,13 @@ class EvaluationData:
     assignments: pl.DataFrame
     queries: pl.DataFrame
     seed: int
+    restrict: Callable[[pl.DataFrame], pl.DataFrame] | None = None
 
     def training(self, fold: int) -> pl.DataFrame:
-        return self.interactions.join(
+        rows = self.interactions.join(
             self.assignments.filter(pl.col("fold") == fold), on="user_id", how="anti"
         )
+        return rows if self.restrict is None else self.restrict(rows)
 
 
 def prepare_evaluation(interactions: pl.DataFrame, *, seed: int = 42) -> EvaluationData:
