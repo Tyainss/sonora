@@ -43,11 +43,13 @@ class RankingSession(requests.Session):
         self.log = log
         self.attempts = 0
         self.user_id = None
+        self.page = None
 
     def request(self, method, url, **kwargs):
         if self.attempts >= self.limit:
             raise BudgetSpent
         params = kwargs["params"]
+        self.page = params["page"]
         self.attempts += 1
         entry = {
             "attempt": self.attempts,
@@ -145,11 +147,14 @@ def _collect(client, directory, record):
     file = directory / "artists.parquet"
     frame.write_parquet(file)
     record["sha256"] = storage._sha256(file)
-    if frame["artist_name"].n_unique() != frame.height or any(
+    if frame["artist_name"].n_unique() != frame.height:
+        record["issue"] = "Repeated artist name"
+        return "review"
+    if any(
         not a.artist_name.strip() or a.rank != i or a.playcount <= 0
         for i, a in enumerate(artists, 1)
     ):
-        record["issue"] = "Repeated or blank name, missing rank or invalid play count"
+        record["issue"] = "Blank name, missing rank or invalid play count"
         return "review"
     return "recovered" if notices else "complete"
 
@@ -158,6 +163,7 @@ def acquire(
     *,
     api_key: str,
     max_attempts: int,
+    retry_deferred: bool = False,
     paths: DataPaths = DEFAULT_MULTI_USER_PATHS,
     notify=storage._print_progress,
 ):
@@ -175,6 +181,7 @@ def acquire(
             "run_id": run_id,
             "started_at": storage._now(),
             "budget": max_attempts,
+            "retry_deferred": retry_deferred,
             "outcomes": counts,
             "status": "interrupted",
         }
@@ -182,6 +189,7 @@ def acquire(
             http = RankingHttp(
                 session=session, user_agent="sonora", min_interval_secs=1
             )
+            previous_deferred = False
             try:
                 for name in campaign["order"]:
                     if session.attempts >= max_attempts:
@@ -190,10 +198,17 @@ def acquire(
                     manifest = directory / "manifest.json"
                     if manifest.exists():
                         continue
+                    deferred = directory / "deferred.json"
+                    if deferred.exists() != retry_deferred:
+                        continue
                     if (storage._user_directory(name, paths) / "current.json").exists():
                         continue
                     start = session.attempts
-                    session.user_id = str(uuid4())
+                    session.user_id = (
+                        storage._read_json(deferred)["user_id"]
+                        if retry_deferred
+                        else str(uuid4())
+                    )
                     record = {
                         "schema_version": 1,
                         "run_id": run_id,
@@ -208,7 +223,27 @@ def acquire(
                     client = LastFMClient(
                         api_key=api_key, username=name, user_agent="sonora", http=http
                     )
-                    outcome = _collect(client, directory, record)
+                    try:
+                        outcome = _collect(client, directory, record)
+                    except HttpRequestError as exc:
+                        # Allow one isolated server failure. A second consecutive
+                        # failure may indicate a broader Last.fm outage.
+                        if (
+                            previous_deferred
+                            or exc.fatal
+                            or not exc.retryable
+                            or exc.status_code != 500
+                            or exc.attempts <= 1
+                            or exc.provider_code in {11, 29}
+                        ):
+                            raise
+                        outcome = "deferred"
+                        record.update(
+                            http_status=exc.status_code,
+                            provider_code=exc.provider_code,
+                            failed_page=session.page,
+                        )
+                    previous_deferred = outcome == "deferred"
                     record.update(
                         status=outcome,
                         attempts=session.attempts - start,
@@ -216,7 +251,9 @@ def acquire(
                     )
                     directory.mkdir(parents=True, exist_ok=True)
                     # The manifest commits a whole user. Uncommitted files are ignored.
-                    storage._atomic_json(manifest, record)
+                    storage._atomic_json(
+                        deferred if previous_deferred else manifest, record
+                    )
                     counts[outcome] += 1
                     notify(
                         f"{session.attempts}/{max_attempts} attempts | {dict(counts)}"
@@ -243,6 +280,11 @@ def acquire(
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "--retry-deferred",
+        action="store_true",
+        help="Retry only deferred rankings from page one, skipping finished accounts",
+    )
+    parser.add_argument(
         "--max-attempts",
         type=int,
         required=True,
@@ -261,6 +303,7 @@ def main():
             acquire(
                 api_key=key,
                 max_attempts=args.max_attempts,
+                retry_deferred=args.retry_deferred,
                 paths=DataPaths(args.data_dir),
             )
         )

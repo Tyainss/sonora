@@ -60,12 +60,13 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(requests.Session, "request", request)
     monkeypatch.setattr("lastfm_export.clients.http.time.sleep", lambda _: None)
 
-    def run(*responses):
+    def run(*responses, retry_deferred=False):
         replies.extend(responses)
         return ac.acquire(
             paths=paths,
             api_key="test-key",
             max_attempts=len(responses),
+            retry_deferred=retry_deferred,
             notify=lambda _: None,
         )
 
@@ -106,18 +107,59 @@ def test_global_error_and_lock(setup):
     assert len(calls) == 1
 
 
-def test_sustained_server_error_stops_and_resumes(setup):
+def test_defer_and_retry_separately(setup):
+    paths, calls, run = setup
+    ok = (200, page(["A"]))
+    result = run((200, page(["A"], total=2)), *[(500, {"error": 8})] * 5, ok)
+    assert result["outcomes"] == {"deferred": 1, "complete": 1}
+    assert result["attempts"] == 7 and calls[-1] == ("b", 1)
+    directory = ac._directory(paths, "c")
+    assert not (directory / "manifest.json").exists()
+    deferred = storage._read_json(directory / "deferred.json")
+    assert deferred["failed_page"] == 2 and deferred["attempts"] == 6
+    run(ok)
+    assert calls[-1] == ("d", 1)
+    run(ok, retry_deferred=True)
+    assert calls[-1] == ("c", 1)
+    assert (
+        storage._read_json(directory / "manifest.json")["user_id"]
+        == deferred["user_id"]
+    )
+    assert run(ok, retry_deferred=True)["attempts"] == 0
+
+
+@pytest.mark.parametrize(
+    "failure,attempts",
+    [
+        ((500, {}), 10),
+        ((503, {}), 5),
+        ((429, {}), 5),
+        ((500, {"error": 29}), 5),
+        ((500, {"error": 11}), 5),
+    ],
+)
+def test_outage_and_rate_limits_stop_collection(setup, failure, attempts):
     paths, calls, run = setup
     with pytest.raises(HttpRequestError):
-        run((200, page(["A"], total=2)), *[(500, {})] * 5)
+        run(*[failure] * attempts)
     summary = storage._read_json(
         next(paths.raw_artist_rankings.glob("runs/*/summary.json"))
     )
-    assert summary["http_status"] == 500
-    assert summary["status"] == "interrupted" and summary["attempts"] == 6
+    assert summary["status"] == "interrupted" and len(calls) == attempts
+    assert summary["outcomes"].get("deferred", 0) == int(attempts == 10)
     assert not list(paths.raw_artist_rankings.glob("users/*/manifest.json"))
-    assert run((200, page(["A"])))["outcomes"] == {"complete": 1}
-    assert calls[-1] == calls[0]
+
+
+def test_repeated_name_with_distinct_counts_stays_under_review(setup):
+    paths, _, run = setup
+    payload = page(["A", "A"])
+    rows = payload["topartists"]["artist"]
+    rows[0]["playcount"] = "8"
+    for row in rows:
+        row["mbid"] = "same"
+    assert run((200, payload))["outcomes"] == {"review": 1}
+    frame = pl.read_parquet(ac._directory(paths, "c") / "artists.parquet")
+    assert frame["playcount"].to_list() == [8, 1]
 
 
 def test_unresolved_pagination_cannot_publish(setup):
