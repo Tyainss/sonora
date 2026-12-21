@@ -111,9 +111,17 @@ def benchmark_user(client: LastFMClient, *, out: Path) -> dict:
     start = time.perf_counter()
     try:
         try:
+            # The diagnostic benchmark needs the original rows for comparison.
+            warnings = []
             artists = list(
-                client.iter_user_top_artists(period="overall", page_size=PAGE_SIZE)
+                client.iter_user_top_artists(
+                    period="overall",
+                    page_size=PAGE_SIZE,
+                    integrity_policy="warn",
+                    on_warning=warnings.append,
+                )
             )
+            report["warnings"] = warnings
         finally:
             report["collection_seconds"] = time.perf_counter() - start
         repeats = len(artists) - len({a.artist_name for a in artists})
