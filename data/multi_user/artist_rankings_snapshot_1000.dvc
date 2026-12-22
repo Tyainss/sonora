@@ -1,0 +1,6 @@
+outs:
+- md5: fd8016df3406bef5eb4e71eecfaca397.dir
+  size: 82980663
+  nfiles: 4
+  hash: md5
+  path: artist_rankings_snapshot_1000
