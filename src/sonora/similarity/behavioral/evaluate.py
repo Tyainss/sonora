@@ -36,11 +36,16 @@ class EvaluationResult:
 
 
 def evaluate(
-    data: EvaluationData, fit: Callable[[pl.DataFrame], Ranker]
+    data: EvaluationData,
+    fit: Callable[[pl.DataFrame], Ranker],
+    *,
+    stability: bool = True,
 ) -> EvaluationResult:
     """Fit on training rows only. Rank each requested artist independently."""
     return _evaluate(
-        data, lambda fold, training, queries: fit(training)(queries, max(CUTOFFS))
+        data,
+        lambda fold, training, queries: fit(training)(queries, max(CUTOFFS)),
+        stability=stability,
     )
 
 
@@ -53,7 +58,7 @@ def evaluate_rankings(
     return _evaluate(data, lambda fold, training, queries: rankings[fold])
 
 
-def _evaluate(data, generate):
+def _evaluate(data, generate, *, stability=True):
     if data.queries.is_empty():
         raise ValueError("No eligible queries")
     queries = sorted(set(data.queries["artist_id"]))
@@ -79,14 +84,18 @@ def _evaluate(data, generate):
             rankings[fold][q] = list(ranked)
     metrics = _score_queries(data, supports, rankings)
     users, summary = summarize(metrics)
-    pairs, stability = compare_folds(queries, supports, rankings)
+    pairs, fold_stability = (
+        compare_folds(queries, supports, rankings)
+        if stability
+        else (pl.DataFrame(), pl.DataFrame())
+    )
     ranked = pl.DataFrame(
         ((f, q, r) for f, items in rankings.items() for q, r in items.items()),
         schema={"fold": pl.Int64, "query": pl.String, "ranking": pl.List(pl.String)},
         orient="row",
     )
     return EvaluationResult(
-        data.assignments, ranked, metrics, users, summary, pairs, stability
+        data.assignments, ranked, metrics, users, summary, pairs, fold_stability
     )
 
 
