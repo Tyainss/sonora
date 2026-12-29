@@ -91,13 +91,12 @@ def saved_case(data, size, method, *, fixed=False):
     return path
 
 
-def reference_comparison():
-    """Only score the 15 existing queries. Reuse the same embeddings and judgements."""
+def reference_inputs():
+    """Load both pinned audiences for the same personal catalogue and judgments."""
     sets, catalogue, tags, embeddings, base, _ = comparison.inputs()
-    names = dict(catalogue.iter_rows())
     snapshot = next(iter(sets.values()))
     refs = [row["artist_id"] for row in snapshot["references"]]
-    pool = set(names)
+    pool = set(catalogue["artist_id"])
     shared = set(base["artist_id"]) & set(embeddings["artist_id"])
     if len(shared) != 493 or not set(refs) <= shared:
         raise ValueError("Different reference pool")
@@ -126,9 +125,18 @@ def reference_comparison():
         or base.join(pairs, on=base.columns, how="anti").height
     ):
         raise ValueError("Incompatible reference audiences")
+    return sets, catalogue, tags, embeddings, shared, {1000: base, 2500: pairs}
+
+
+def reference_comparison():
+    """Only score the 15 existing queries. Reuse the same embeddings and judgements."""
+    sets, catalogue, tags, embeddings, shared, populations = reference_inputs()
+    names = dict(catalogue.iter_rows())
+    pool = set(names)
+    refs = [row["artist_id"] for row in next(iter(sets.values()))["references"]]
     frames, changes, coverage = [], [], []
     semantic = None
-    for size, data in [(1000, base), (2500, pairs)]:
+    for size, data in populations.items():
         heard = set(data["artist_id"])
         if not shared <= heard:
             raise ValueError("Missing shared artist")
