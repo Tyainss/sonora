@@ -1,0 +1,106 @@
+{
+  "study": "54b090d5c4b9370f",
+  "evaluator": "llm",
+  "answers": [
+    {
+      "id": "Q01",
+      "similarity": "A",
+      "appeal": "A"
+    },
+    {
+      "id": "Q02",
+      "similarity": "A",
+      "appeal": "A"
+    },
+    {
+      "id": "Q03",
+      "similarity": "B",
+      "appeal": "B"
+    },
+    {
+      "id": "Q04",
+      "similarity": "Tie",
+      "appeal": "Tie"
+    },
+    {
+      "id": "Q05",
+      "similarity": "A",
+      "appeal": "A"
+    },
+    {
+      "id": "Q06",
+      "similarity": "Tie",
+      "appeal": "Tie"
+    },
+    {
+      "id": "Q07",
+      "similarity": "A",
+      "appeal": "A"
+    },
+    {
+      "id": "Q08",
+      "similarity": "A",
+      "appeal": "A"
+    },
+    {
+      "id": "Q09",
+      "similarity": "B",
+      "appeal": "B"
+    },
+    {
+      "id": "Q10",
+      "similarity": "B",
+      "appeal": "Tie"
+    },
+    {
+      "id": "Q11",
+      "similarity": "B",
+      "appeal": "B"
+    },
+    {
+      "id": "Q12",
+      "similarity": "A",
+      "appeal": "B"
+    },
+    {
+      "id": "Q13",
+      "similarity": "A",
+      "appeal": "A"
+    },
+    {
+      "id": "Q14",
+      "similarity": "A",
+      "appeal": "A"
+    },
+    {
+      "id": "Q15",
+      "similarity": "A",
+      "appeal": "A"
+    },
+    {
+      "id": "Q16",
+      "similarity": "A",
+      "appeal": "A"
+    },
+    {
+      "id": "Q17",
+      "similarity": "B",
+      "appeal": "B"
+    },
+    {
+      "id": "Q18",
+      "similarity": "B",
+      "appeal": "B"
+    },
+    {
+      "id": "Q19",
+      "similarity": "A",
+      "appeal": "A"
+    },
+    {
+      "id": "Q20",
+      "similarity": "B",
+      "appeal": "B"
+    }
+  ]
+}
