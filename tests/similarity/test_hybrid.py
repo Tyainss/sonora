@@ -2,7 +2,14 @@ import numpy as np
 import polars as pl
 import pytest
 
-from sonora.similarity import fusion, hybrid
+from sonora.similarity import (
+    blind,
+    comparison,
+    comparison_report,
+    fusion,
+    hybrid,
+    hybrid_blind,
+)
 
 
 def test_interleaving_skips_duplicates_within_a_turn():
@@ -108,3 +115,92 @@ def test_retention_and_paired_differences():
     assert row["Gain"] == pytest.approx(1 / 12)
     assert row["Min without one"] == -0.125
     assert row["Max without one"] == 0.25
+
+
+def test_ndcg5_respects_cutoff_and_preserves_old_scores():
+    snapshot = {
+        "candidate_artist_ids": list("qabcdefghij"),
+        "references": [
+            {
+                "artist_id": "q",
+                "canonical_name": "Query",
+                "matches": [{"artist_id": i} for i in "abcde"],
+            }
+        ],
+    }
+    rankings = {
+        "perfect": {"q": list("abcdefghij")},
+        "late": {"q": list("fghijabcde")},
+        "missing": {"q": []},
+        "partial": {"q": ["a"]},
+    }
+    old = comparison.score({"listener": snapshot}, rankings, "pool")
+    new = comparison.score({"listener": snapshot}, rankings, "pool", include_ndcg5=True)
+    assert new.drop("NDCG@5").equals(old)
+    assert new["NDCG@5"].to_list()[:3] == [1, 0, 0]
+    assert new["NDCG@10"][1] > 0
+    assert new["NDCG@5"][3] == pytest.approx(
+        5 / sum((5 - i) / np.log2(i + 2) for i in range(5))
+    )
+
+
+def test_fresh_queries_exclude_both_previous_groups():
+    ids = [str(i) for i in range(75)]
+    old = set(ids[:15])
+    previous = set(ids[15:35])
+    genres = ["rock", "pop", "folk", "jazz", "rap"]
+    tags = pl.DataFrame(
+        {
+            "artist_id": ids,
+            "tags": [[{"name": genres[i % 5], "weight": 10}] for i in range(75)],
+        }
+    )
+    counts = {q: i + 1 for i, q in enumerate(ids)}
+    sample = hybrid_blind.select_queries(set(ids), old, previous, counts, tags)
+    assert len({r["artist_id"] for r in sample}) == 20
+    assert all(r["artist_id"] not in old | previous for r in sample)
+    assert sample == hybrid_blind.select_queries(
+        set(ids), old, previous, counts, tags.reverse()
+    )
+    for group in range(1, 5):
+        assert len({r["genre"] for r in sample if r["quartile"] == group}) == 5
+    with pytest.raises(ValueError):
+        hybrid_blind.select_queries(set(ids), old, set(ids[14:34]), counts, tags)
+
+
+def test_blind_results_wait_for_both_and_keep_identical_lists(tmp_path):
+    private = tmp_path / "private"
+    private.mkdir()
+    names = {i: i for i in "xyabcdef"}
+    selected = [{"artist_id": i, "quartile": 1, "listeners": 10} for i in "xy"]
+    rankings = {
+        hybrid.RRF: {"x": list("abcde"), "y": list("abcde")},
+        hybrid.WEIGHTED: {"x": list("abcde"), "y": list("abcdf")},
+    }
+    seed = "test"
+    study = blind.export(tmp_path, selected, rankings, names, seed)
+    blind.write_json(
+        private / "manifest.json",
+        {"study": study, "blind_queries": 2, "assignment_seed": seed},
+    )
+    blind.write_json(private / "rankings.json", rankings)
+    answers = [{"id": q, "appeal": "Tie", "similarity": "Tie"} for q in ["Q01", "Q02"]]
+    for evaluator in ("listener", "llm"):
+        blind.write_json(
+            tmp_path / f"sonora-{evaluator}.json",
+            {"study": study, "evaluator": evaluator, "answers": answers},
+        )
+        if evaluator == "listener":
+            with pytest.raises(ValueError, match="Both evaluations"):
+                hybrid_blind.results(tmp_path, names)
+    votes, _ = hybrid_blind.results(tmp_path, names)
+    assert votes.height == 8
+    assert votes.filter(pl.col("Identical"))["Artist"].unique().to_list() == ["x"]
+    assert votes.filter(pl.col("Artist") == "y")["Shared"].unique().to_list() == [4]
+    summary = comparison_report.preferences(votes, methods=hybrid_blind.METHODS)
+    assert summary["Tie"].to_list() == [2] * 4
+    assert comparison_report.agreement(votes)["Same choice"].to_list() == [2, 2]
+    rankings[hybrid.RRF]["x"].reverse()
+    blind.write_json(private / "rankings.json", rankings)
+    with pytest.raises(ValueError, match="questionnaire"):
+        hybrid_blind.results(tmp_path, names)

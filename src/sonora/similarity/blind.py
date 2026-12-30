@@ -142,9 +142,13 @@ Return only a valid JSON object in this format. Replace each placeholder with a 
 """
 
 
+def study_id(cases):
+    return hashlib.sha256(json.dumps(cases).encode()).hexdigest()[:16]
+
+
 def export(output, selected, rankings, names, seed):
     cases, key = anonymize(selected, rankings, names, seed)
-    study = hashlib.sha256(json.dumps(cases).encode()).hexdigest()[:16]
+    study = study_id(cases)
     write_json(output / "private" / "key.json", key)
     data = {"study": study, "cases": cases, "questions": QUESTIONS, "choices": CHOICES}
     payload = json.dumps(data, ensure_ascii=False).replace("<", r"\u003c")

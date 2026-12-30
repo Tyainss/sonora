@@ -271,7 +271,7 @@ def load_artist_similarity_reference_sets(
 
 
 def score_artist_similarity(
-    snapshot: dict, rankings: dict[str, dict[str, list[str]]]
+    snapshot: dict, rankings: dict[str, dict[str, list[str]]], *, include_ndcg5=False
 ) -> pl.DataFrame:
     """Score reference recall and rank order within each approach's top ten."""
     pool = set(snapshot["candidate_artist_ids"])
@@ -292,10 +292,11 @@ def score_artist_similarity(
                 gain / math.log2(index + 2)
                 for index, gain in enumerate(range(len(relevance), 0, -1))
             )
-            dcg = sum(
+            gains = [
                 relevance.get(candidate, 0) / math.log2(index + 2)
                 for index, candidate in enumerate(ranked[:10])
-            )
+            ]
+            dcg = sum(gains)
             rows.append(
                 {
                     "Approach": approach,
@@ -303,6 +304,15 @@ def score_artist_similarity(
                     "Available": artist_id in artist_rankings,
                     "Top 5": len(set(relevance).intersection(ranked[:5])),
                     "Top 10": len(set(relevance).intersection(ranked[:10])),
+                    **(
+                        {
+                            "NDCG@5": sum(gains[:5]) / ideal_dcg
+                            if artist_id in artist_rankings
+                            else None
+                        }
+                        if include_ndcg5
+                        else {}
+                    ),
                     "NDCG@10": dcg / ideal_dcg
                     if artist_id in artist_rankings
                     else None,

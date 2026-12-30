@@ -1,6 +1,5 @@
 """Summarize the two completed evaluations of the frozen artist comparison."""
 
-import hashlib
 import json
 from collections import Counter
 
@@ -41,17 +40,14 @@ def decode(cases, key, responses):
     return pl.DataFrame(rows)
 
 
-def preferences(votes, *, by_quartile=False):
+def preferences(votes, *, by_quartile=False, methods=(TAGS, AUDIENCE)):
     keys = ["Question", "Evaluator"]
     if by_quartile:
         keys.insert(0, "Quartile")
     return (
         votes.group_by(keys, maintain_order=True)
         .agg(
-            [
-                (pl.col("Choice") == c).sum().alias(c)
-                for c in (TAGS, AUDIENCE, "Tie", UNKNOWN)
-            ]
+            [(pl.col("Choice") == c).sum().alias(c) for c in (*methods, "Tie", UNKNOWN)]
         )
         .sort("Quartile" if by_quartile else "Question", maintain_order=True)
     )
@@ -125,11 +121,24 @@ def load_report(output):
         .iter_rows()
     )
     runs = json.loads((private / "rankings.json").read_bytes())
+    votes = completed_votes(output, runs["shared"], names)
+    for method, rankings in runs["frozen"].items():
+        if any(items != runs["shared"][method][q] for q, items in rankings.items()):
+            raise ValueError(
+                "This report assumes identical top tens in both catalogues"
+            )
+    return votes, sets, runs["shared"], names
+
+
+def completed_votes(output, rankings, names):
+    """Validate both submissions and reconstruct the exact anonymous lists."""
+    if not blind.evaluations_complete(output):
+        raise ValueError("Both evaluations are required")
+    private = output / "private"
+    meta = json.loads((private / "manifest.json").read_bytes())
     key = json.loads((private / "key.json").read_bytes())
-    cases, expected = blind.anonymize(
-        key, runs["shared"], names, meta["assignment_seed"]
-    )
-    study = hashlib.sha256(json.dumps(cases).encode()).hexdigest()[:16]
+    cases, expected = blind.anonymize(key, rankings, names, meta["assignment_seed"])
+    study = blind.study_id(cases)
     if expected != key or study != meta["study"]:
         raise ValueError("Assignment key or rankings do not match the questionnaire")
     responses = {}
@@ -138,13 +147,7 @@ def load_report(output):
             (output / f"sonora-{role}.json").read_text(encoding="utf-8-sig")
         )
         responses[label] = {row["id"]: row for row in data["answers"]}
-    votes = decode(cases, key, responses)
-    for method, rankings in runs["frozen"].items():
-        if any(items != runs["shared"][method][q] for q, items in rankings.items()):
-            raise ValueError(
-                "This report assumes identical top tens in both catalogues"
-            )
-    return votes, sets, runs["shared"], names
+    return decode(cases, key, responses)
 
 
 def ranked_lists(query, rankings, names, depth):

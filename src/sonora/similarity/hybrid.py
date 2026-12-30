@@ -17,7 +17,8 @@ from sonora.similarity.behavioral.dataset import digest
 from sonora.similarity.comparison_report import AUDIENCE, TAGS
 from sonora.similarity.embeddings import find_similar_tag_artists
 
-OUTPUT = Path(".cache/artist-hybrid-2500")
+OUTPUT = Path(".cache/artist-hybrid-2500-ndcg5")
+METRICS = ["Recall@5", "Recall@10", "NDCG@5", "NDCG@10"]
 SHARED = "Shared 493"
 FROZEN = "Frozen 500"
 FIRST = "Cosine first"
@@ -117,11 +118,11 @@ def retention(sets, rankings, names):
     return pl.DataFrame(rows)
 
 
-def contrasts(scores):
+def contrasts(scores, metric="NDCG@10"):
     """Paired NDCG differences, including the range of means omitting one artist."""
     rows = []
     for (label,), group in scores.group_by("Reference set", maintain_order=True):
-        wide = group.pivot(on="Approach", index="Artist", values="NDCG@10")
+        wide = group.pivot(on="Approach", index="Artist", values=metric)
         for method in METHODS[2:]:
             for baseline in METHODS[: METHODS.index(method)]:
                 delta = (wide[method] - wide[baseline]).to_numpy()
@@ -183,7 +184,7 @@ def run(output=OUTPUT):
     frames, details, lists = [], [], {}
     for label, pool in [(SHARED, shared), (FROZEN, set(names))]:
         lists[label], raw = rank(queries, pool, audiences[2500], embeddings, tags)
-        frames.append(comparison.score(sets, lists[label], label))
+        frames.append(comparison.score(sets, lists[label], label, include_ndcg5=True))
         details.append(raw.with_columns(pl.lit(label).alias("Catalogue")))
     scores = pl.concat(frames)
     previous = population.OUTPUT / "analysis" / "reference.parquet"
@@ -195,12 +196,14 @@ def run(output=OUTPUT):
             .drop("population")
         )
         assert_frame_equal(
-            scores.filter(pl.col("Approach").is_in([TAGS, AUDIENCE])).sort(keys),
+            scores.filter(pl.col("Approach").is_in([TAGS, AUDIENCE]))
+            .select(baseline.columns)
+            .sort(keys),
             baseline.sort(keys),
         )
     overall = scores.group_by(
         "Catalogue", "Reference set", "Approach", maintain_order=True
-    ).agg(pl.col(comparison.METRICS).mean())
+    ).agg(pl.col(METRICS).mean())
     primary = scores.filter(pl.col("Catalogue") == SHARED)
     tables = {
         "scores": scores,
@@ -208,6 +211,7 @@ def run(output=OUTPUT):
         "raw": pl.concat(details),
         "retention": retention(sets, lists[SHARED], names),
         "contrasts": contrasts(primary),
+        "contrasts5": contrasts(primary, "NDCG@5"),
         "verification": verification,
     }
     output.mkdir(parents=True, exist_ok=False)

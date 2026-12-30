@@ -135,11 +135,13 @@ def rank(queries, candidates, pairs, embeddings, tags):
     return rankings
 
 
-def score(sets, rankings, pool):
+def score(sets, rankings, pool, *, include_ndcg5=False):
     frames = []
     for label, snapshot in sets.items():
         # Keep all five judgments, even when a target is outside the shared pool.
-        scores = score_artist_similarity(snapshot, rankings)
+        scores = score_artist_similarity(
+            snapshot, rankings, include_ndcg5=include_ndcg5
+        )
         if not scores["Available"].all():
             raise ValueError("Missing reference ranking")
         frames.append(
