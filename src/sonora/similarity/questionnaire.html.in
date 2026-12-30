@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sonora · Listening panel</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#172e31;--green:#006151;--line:#cdd8d3;--soft:#eef3ed}
+body{margin:0;color:var(--ink);background:#f8f8f4;font:16px/1.45 system-ui,sans-serif}
+main{width:min(820px,94%);margin:24px auto 44px}
+header,nav,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{border-bottom:1px solid var(--line);padding-bottom:12px}
+.brand{font-size:21px;letter-spacing:-.7px;font-weight:750;color:var(--green)}
+.mark{display:inline-block;vertical-align:-2px;margin-right:8px;width:22px;height:22px;border-radius:50%;background:repeating-radial-gradient(var(--green) 0 2px,transparent 3px 4px)}
+small,#save{color:#496261;font-size:13px}
+#progress{display:flex;gap:4px;margin:12px 0 20px}
+#progress button{min-width:0;flex:1;padding:5px 0;border:1px solid var(--line);font-size:13px;font-weight:550}
+#progress .done{background:#d6eae0;color:#204e42}
+#progress [aria-current=true]{background:var(--green);color:white}
+h1{font:600 clamp(28px,5vw,39px)/1.15 Georgia,serif;margin:3px 0 16px;overflow-wrap:anywhere}
+.kicker{font-size:12px;text-transform:uppercase;letter-spacing:1.5px;font-weight:700;color:var(--green)}
+.lists{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+article{background:white;border:1px solid var(--line);padding:14px 20px;border-radius:12px}
+h2{font-size:17px;margin:0 0 6px}
+ol{margin:0;padding:0;list-style:none;counter-reset:rank}
+li{display:flex;gap:12px;padding:4px 0;overflow-wrap:anywhere;counter-increment:rank}
+li:before{content:counter(rank);color:#55736e;font-size:14px;min-width:12px;padding-top:2px}
+li+li{border-top:1px solid #eef0ed}
+fieldset{border:0;padding:0;margin:18px 0;min-width:0}
+legend{font-weight:650;padding:0;margin-bottom:8px}
+.options{display:flex;gap:8px;flex-wrap:wrap}
+.options label{position:relative;cursor:pointer;flex:1 0 auto}
+.options input{position:absolute;opacity:0}
+.options span,button{display:block;color:inherit;background:white;font:600 15px system-ui;border:1px solid #aec1ba;padding:10px 16px;border-radius:8px;text-align:center;cursor:pointer}
+input:checked+span,#download:enabled,#next:enabled{color:white;background:var(--green);border-color:var(--green)}
+button:disabled{opacity:.5;cursor:default}
+button:enabled:hover,.options span:hover{border-color:var(--green);box-shadow:0 0 0 1px var(--green)}
+input:focus-visible+span,:focus-visible{outline:3px solid #d88a26;outline-offset:2px}
+textarea{width:100%;margin:5px 0 10px;border:1px solid var(--line);border-radius:8px;padding:8px;font:inherit;resize:vertical}
+nav{flex-wrap:wrap}
+footer{margin-top:16px;font-size:14px;color:#425b56}
+#download{margin-left:auto}
+@media(max-width:600px){
+ main{margin:12px auto}.lists{gap:7px}article{padding:10px}li{gap:5px;font-size:14px}
+ #progress{display:grid;grid-template-columns:repeat(10,1fr)}.options span,button{padding:9px 10px;font-size:14px}
+ .options{gap:6px}#download{order:3;width:100%}.row{align-items:flex-start;flex-wrap:wrap;gap:2px}
+}
+</style>
+</head>
+<body>
+<main>
+<header><div class="brand"><span class="mark"></span>Sonora</div><small id="status" aria-live="polite"></small></header>
+<div id="progress" role="group" aria-label="Go to comparison"></div>
+<noscript>Enable JavaScript to complete this local questionnaire.</noscript>
+<div class="row"><span id="position" class="kicker"></span><small>Ranked from strongest recommendation to weakest</small></div>
+<h1 id="artist" tabindex="-1"></h1>
+<div class="lists">
+<article><h2>List A</h2><ol id="A"></ol></article>
+<article><h2>List B</h2><ol id="B"></ol></article>
+</div>
+<div id="questions"></div>
+<label for="comment">Comments <small>(optional)</small></label>
+<textarea id="comment" rows="2"></textarea>
+<nav>
+<button id="back">Previous</button>
+<button id="download" disabled>Download answers</button>
+<button id="next">Next</button>
+</nav>
+<footer>
+<p>Judge each pair independently, taking rank into account. Choose <b>Tie</b> if the lists are equally good or equally weak. Choose <b>Insufficient familiarity</b> if you don't know enough of the music to judge.</p>
+<p>Use the numbers above to review any answer. Download your JSON file when all pairs are complete. Nothing is sent online.</p>
+<div id="save" role="status"></div>
+</footer>
+</main>
+<script type="application/json" id="data">__QUESTIONNAIRE__</script>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const {study,cases,questions,choices} = JSON.parse(el("data").textContent);
+const storageKey = "sonora-" + study;
+let answers = cases.map(c => ({id:c.id,comment:""}));
+const complete = a => Object.keys(questions).every(q => choices.includes(a[q]));
+try {
+  const saved = JSON.parse(localStorage.getItem(storageKey));
+  if (Array.isArray(saved) && saved.length === cases.length &&
+      saved.every((a,i) => a.id === cases[i].id)) answers = saved;
+} catch {}
+let index = Math.max(0, answers.findIndex(a => !complete(a)));
+function update() {
+  const count = answers.filter(complete).length;
+  el("status").textContent = count + " of " + cases.length + " complete";
+  el("download").disabled = count !== cases.length;
+  el("next").disabled = index === cases.length-1 && count === cases.length;
+  el("next").textContent = index === cases.length-1 && count < cases.length ? "First unfinished" : "Next";
+  Array.from(el("progress").children).forEach((btn,i) => {
+    btn.classList.toggle("done", complete(answers[i]));
+    btn.setAttribute("aria-current",String(index===i));
+    btn.setAttribute("aria-label","Comparison " + (i+1) + (complete(answers[i]) ? ", complete" : ", unfinished"));
+  });
+}
+function save() {
+  try {
+    localStorage.setItem(storageKey,JSON.stringify(answers));
+    el("save").textContent = "Progress saved in this browser.";
+  } catch {
+    el("save").textContent = "Local storage unavailable. Keep this tab open until you download your answers.";
+  }
+  update();
+}
+function show(i) {
+  index = i;
+  const item = cases[i];
+  el("position").textContent = "Reference artist · " + (i+1) + " / " + cases.length;
+  el("artist").textContent = item.artist;
+  for (const side of ["A","B"]) {
+    el(side).replaceChildren(...item[side].map(name => {
+      const li = document.createElement("li");
+      li.textContent = name;
+      return li;
+    }));
+  }
+  document.querySelectorAll("input").forEach(input => {
+    input.checked = answers[i][input.name] === input.value;
+  });
+  el("comment").value = answers[i].comment;
+  el("back").disabled = !i;
+  update();
+  el("artist").focus({preventScroll:true});
+  window.scrollTo(0,0);
+}
+cases.forEach((c,i) => {
+  const btn = document.createElement("button");
+  btn.textContent = i+1;
+  btn.onclick = () => show(i);
+  el("progress").append(btn);
+});
+for (const [q,label] of Object.entries(questions)) {
+  const field = document.createElement("fieldset");
+  const legend = document.createElement("legend");
+  legend.textContent = label;
+  const options = document.createElement("div");
+  options.className = "options";
+  for (const value of choices) {
+    const option = document.createElement("label");
+    const input = document.createElement("input");
+    input.type = "radio";
+    input.name = q;
+    input.value = value;
+    input.onchange = () => { answers[index][q] = value; save(); };
+    const text = document.createElement("span");
+    text.textContent = value;
+    option.append(input,text);
+    options.append(option);
+  }
+  field.append(legend,options);
+  el("questions").append(field);
+}
+el("comment").oninput = e => { answers[index].comment = e.target.value; save(); };
+el("back").onclick = () => show(index-1);
+el("next").onclick = () => show(index+1 < cases.length ? index+1 : answers.findIndex(a => !complete(a)));
+el("download").onclick = () => {
+  if (!answers.every(complete)) return;
+  const response = JSON.stringify({study,evaluator:"listener",answers},null,2);
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([response],{type:"application/json"}));
+  link.download = "sonora-listener.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+};
+show(index);
+</script>
+</body>
+</html>

@@ -25,6 +25,18 @@ class DataPaths:
         return self.raw_lastfm_dir / "users"
 
     @property
+    def raw_artist_rankings(self) -> Path:
+        return self.raw_lastfm_dir / "artist_rankings"
+
+    @property
+    def artist_rankings(self) -> Path:
+        return self.data_dir / "artist_rankings"
+
+    @property
+    def curated_user_artists(self) -> Path:
+        return self.curated_dir / "user_artists.parquet"
+
+    @property
     def raw_lastfm_artist_tags_dir(self) -> Path:
         return self.raw_lastfm_dir / "artist_tags"
 

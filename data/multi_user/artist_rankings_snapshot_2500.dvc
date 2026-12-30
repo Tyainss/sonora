@@ -1,0 +1,6 @@
+outs:
+- md5: 548baea62e8e3946474dc92de7c75d85.dir
+  size: 183808581
+  nfiles: 4
+  hash: md5
+  path: artist_rankings_snapshot_2500
